@@ -1,0 +1,52 @@
+name: Abruf (alle 20 Min.)
+
+on:
+  schedule:
+    # EDGAR nimmt werktags 6–22 Uhr US-Ostküstenzeit Meldungen an (= ca. 11–03 Uhr UTC).
+    - cron: "*/20 10-23 * * 1-5"
+    - cron: "*/20 0-3 * * 2-6"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: radar-state        # nie zwei Läufe gleichzeitig auf derselben Datenbank
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+      APPRISE_PUSH_URLS: ${{ secrets.APPRISE_PUSH_URLS }}
+      APPRISE_DIGEST_URLS: ${{ secrets.APPRISE_DIGEST_URLS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: scripts/state.sh load
+      - run: python -m radar poll
+      - run: scripts/state.sh save
+        if: always()
+      - uses: actions/upload-pages-artifact@v3
+        if: vars.PAGES == 'true'
+        with:
+          path: site
+
+  pages:
+    needs: poll
+    if: vars.PAGES == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/deploy-pages@v4
