@@ -19,7 +19,11 @@ from .db import kv_set
 
 log = logging.getLogger(__name__)
 
-URL = "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/{y}q{q}_form345.zip"
+# Zwei bekannte Adressen derselben Dateien (data.gov-Katalog verweist auf dcm.sec.gov)
+URLS = (
+    "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/{y}q{q}_form345.zip",
+    "https://dcm.sec.gov/files/structureddata/data/insider-transactions-data-sets/{y}q{q}_form345.zip",
+)
 
 
 def _ym(s: str) -> str | None:
@@ -73,14 +77,20 @@ def run(con, client, years: int = 3, today: date | None = None) -> None:
         quarters.append((y, q))
     ok = 0
     for y, q in reversed(quarters):
-        try:
-            n = load_quarter(con, client.get(URL.format(y=y, q=q), timeout=300).content)
-            log.info("Insider-Historie %sQ%s: %d Monatseinträge", y, q, n)
-            ok += 1
-        except Exception as exc:
-            log.warning("Insider-Historie %sQ%s nicht geladen: %s", y, q, exc)
+        for url in URLS:
+            try:
+                n = load_quarter(con, client.get(url.format(y=y, q=q), timeout=300).content)
+                log.info("Insider-Historie %sQ%s: %d Monatseinträge (%s)", y, q, n, url.split("/")[2])
+                ok += 1
+                break
+            except Exception as exc:
+                log.warning("Insider-Historie %sQ%s über %s nicht geladen: %s", y, q, url.split("/")[2], exc)
     # Vollständig gilt die Historie nur, wenn mindestens 12 Quartale geladen wurden
     if ok >= years * 4:
         kv_set(con, "insider_history_complete", "1")
     kv_set(con, "insider_history_loaded", f"{ok} Quartale bis {today.isoformat()}")
     con.commit()
+    log.info("Insider-Historie: %d von %d Quartalen geladen", ok, len(quarters))
+    if ok == 0:
+        # Lauf ausdrücklich als Fehler markieren, statt grün durchzulaufen
+        raise SystemExit("Kein einziges Quartal geladen – siehe Warnungen oben (SEC_USER_AGENT gesetzt?)")
