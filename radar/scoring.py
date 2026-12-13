@@ -179,10 +179,10 @@ def fmt_usd(v: float | None) -> str:
     if v is None:
         return "?"
     if v >= 1_000_000:
-        return f"{v / 1_000_000:.2f} Mio. $".replace(".", ",")
+        return f"{de_num(v / 1_000_000, 2)} Mio. $"
     if v >= 1_000:
-        return f"{v / 1_000:.0f} Tsd. $"
-    return f"{v:.2f} $".replace(".", ",")
+        return f"{de_num(v / 1_000)} Tsd. $"
+    return f"{de_num(v, 2)} $"
 
 
 def fmt_range(lo: float | None, hi: float | None) -> str:
