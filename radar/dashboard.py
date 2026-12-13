@@ -73,7 +73,7 @@ td.num,th.num{text-align:right;white-space:nowrap}td.d{white-space:nowrap}
 <section><h2>Signale</h2>
 <div class="filters">
 <label>Art <select id="fKind"><option value="">alle</option><option value="insider">Insider</option><option value="congress">Kongress</option></select></label>
-<label>Score ab <input id="fScore" type="number" min="0" max="100" value="50" style="width:70px"></label>
+<label>Score ab <input id="fScore" type="number" min="0" max="100" value="0" style="width:70px"></label>
 <label>Ticker <input id="fTicker" placeholder="z. B. NVDA" style="width:110px"></label>
 </div>
 <div class="wrap"><table id="sig"><thead><tr>
