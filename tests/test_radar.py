@@ -295,3 +295,12 @@ def test_feed_paging_continues_on_full_pages():
     client = FakeClient({"https://www.sec.gov/cgi-bin/browse-edgar": lambda: next(pages)})
     fresh, _ = sec_form4.fetch_new(client, lambda a: False, max_pages=5)
     assert len(fresh) == 100 and len([c for c in client.calls if "browse-edgar" in c]) == 3
+
+
+def test_backfill_without_extension(con):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("2026q3/REPORTINGOWNER", "ACCESSION_NUMBER\tRPTOWNERCIK\nA1\t0000000007\n")
+        z.writestr("2026q3/NONDERIV_TRANS.txt", "ACCESSION_NUMBER\tTRANS_DATE\tTRANS_CODE\nA1\t03-SEP-2026\tP\n")
+        z.writestr("form345_metadata.json", "{}")
+    assert backfill.load_quarter(con, buf.getvalue()) == 1

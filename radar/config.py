@@ -58,7 +58,8 @@ def load(path: Path | None = None) -> Config:
             setattr(cfg, key, value)
     # Geheimnisse kommen aus der Umgebung (GitHub Secrets), nie aus der Datei
     if os.getenv("SEC_USER_AGENT"):
-        cfg.sec_user_agent = os.environ["SEC_USER_AGENT"]
+        # versehentlich mitkopierte Anführungszeichen/Leerzeichen entfernen
+        cfg.sec_user_agent = os.environ["SEC_USER_AGENT"].strip().strip("\"'“”„").strip()
     cfg.push_urls = _split(os.getenv("APPRISE_PUSH_URLS")) or cfg.push_urls
     cfg.digest_urls = _split(os.getenv("APPRISE_DIGEST_URLS")) or cfg.digest_urls
     return cfg

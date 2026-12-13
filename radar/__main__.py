@@ -26,8 +26,14 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = config.load()
-    if "example.com" in cfg.sec_user_agent and args.command in ("poll", "backfill"):
-        logging.warning("Bitte SEC_USER_AGENT mit echter Kontakt-E-Mail setzen (SEC-Vorgabe).")
+    ua = cfg.sec_user_agent
+    if args.command in ("poll", "backfill"):
+        # Nur die Form prüfen und loggen – nie die Adresse selbst
+        if "@" not in ua or "example." in ua or len(ua.split()) < 2:
+            logging.error("SEC_USER_AGENT hat nicht die Form 'Name email@domain.de' – die SEC antwortet "
+                          "dann mit 403. Bitte das Secret prüfen.")
+        else:
+            logging.info("SEC_USER_AGENT gesetzt (%d Wörter, enthält E-Mail)", len(ua.split()))
     con = db.connect(cfg.db_path)
     client = Client(cfg.sec_user_agent)
 

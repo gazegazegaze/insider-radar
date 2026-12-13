@@ -19,10 +19,10 @@ from .db import kv_set
 
 log = logging.getLogger(__name__)
 
-# Zwei bekannte Adressen derselben Dateien (data.gov-Katalog verweist auf dcm.sec.gov)
+# Die SEC hat den Speicherort ab 2026 Q2 geändert; alle bekannten Orte werden nacheinander versucht.
 URLS = (
+    "https://www.sec.gov/files/datastandardsinnovation/data/insider-transactions-data-sets/{y}q{q}_form345.zip",
     "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/{y}q{q}_form345.zip",
-    "https://dcm.sec.gov/files/structureddata/data/insider-transactions-data-sets/{y}q{q}_form345.zip",
 )
 
 
@@ -36,10 +36,14 @@ def _ym(s: str) -> str | None:
     return None
 
 
-def _tsv(z: zipfile.ZipFile, name: str):
-    member = next((n for n in z.namelist() if n.upper().endswith(name)), None)
+def _tsv(z: zipfile.ZipFile, table: str):
+    """Findet die Tabelle unabhängig von Ordner und Dateiendung (.tsv, .txt oder keine)."""
+    table = table.upper().split(".")[0]
+    def stem(n: str) -> str:
+        return n.replace("\\", "/").rsplit("/", 1)[-1].upper().split(".")[0]
+    member = next((n for n in z.namelist() if stem(n) == table), None)
     if member is None:
-        raise KeyError(f"{name} fehlt im Archiv")
+        raise KeyError(f"{table} fehlt im Archiv (enthalten: {', '.join(z.namelist()[:12])})")
     with z.open(member) as fh:
         reader = csv.DictReader(io.TextIOWrapper(fh, encoding="utf-8", errors="replace"), delimiter="\t")
         for row in reader:

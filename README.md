@@ -67,11 +67,21 @@ die Push-Schwelle.
 Eine Testnachricht an alle Kanäle: lokal `python -m radar test-alert` (mit gesetzten
 Umgebungsvariablen) – oder einfach auf den ersten echten Push warten.
 
-### 7. Dashboard veröffentlichen (optional)
-- **Cloudflare Pages:** Projekt mit dem Repo verbinden, Produktions-Branch `data`, kein Build-Befehl,
-  Ausgabeverzeichnis `/`. Funktioniert auch mit privaten Repos.
+### 7. Dashboard als Webseite (optional)
+Das Dashboard landet im Branch **`site`** – aber nur, wenn sich sein Inhalt geändert hat
+(neue Signale oder neue Paper-Trading-Werte). So bleibt man unter Build-Limits.
+
+- **Cloudflare Pages** (auch für private Repos, kostenlos): *Workers & Pages → Create → Pages →
+  Connect to Git* → dieses Repo wählen. Production branch: `site`, Framework: None,
+  Build command: leer, Build output directory: `/`. Die Seite ist dann unter
+  `https://<projektname>.pages.dev` erreichbar – für jeden, der den Link kennt.
+  Wer das nicht will, schützt sie mit **Cloudflare Access** (Zero Trust, gratis bis 50 Nutzer):
+  Login dann per Einmal-Code an deine E-Mail.
 - **GitHub Pages:** *Settings → Pages → Source: GitHub Actions*, dann unter *Variables* `PAGES=true`
   anlegen. Bei privaten Repos nur mit kostenpflichtigem GitHub-Plan.
+
+Benachrichtigungen sind optional: Ohne `APPRISE_PUSH_URLS`/`APPRISE_DIGEST_URLS` verschickt der
+Radar nichts; die Signale stehen dann nur im Dashboard.
 
 ---
 

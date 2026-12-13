@@ -6,6 +6,7 @@ Wir bleiben mit ~5/s deutlich darunter.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from urllib.parse import urlparse
 
@@ -39,10 +40,19 @@ class Client:
             time.sleep(wait)
         self._last[key] = time.monotonic()
 
+    @staticmethod
+    def _explain(r: requests.Response) -> None:
+        """Bei 403 die Begründung des Servers ins Log schreiben (die SEC erklärt dort den Grund)."""
+        if r.status_code == 403:
+            text = re.sub(r"<[^>]+>", " ", r.text or "")
+            text = re.sub(r"\s+", " ", text).strip()[:400]
+            log.warning("403 von %s – Antwort des Servers: %s", urlparse(r.url).hostname, text or "(leer)")
+
     def get(self, url: str, **kw) -> requests.Response:
         self._throttle(url)
         kw.setdefault("timeout", 30)
         r = self.session.get(url, **kw)
+        self._explain(r)
         r.raise_for_status()
         return r
 
@@ -50,5 +60,6 @@ class Client:
         self._throttle(url)
         kw.setdefault("timeout", 30)
         r = self.session.post(url, **kw)
+        self._explain(r)
         r.raise_for_status()
         return r
