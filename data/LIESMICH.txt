@@ -1,0 +1,1 @@
+Hier legt der Radar die Datenbank radar.db ab (wird nicht ins Repository übernommen).
