@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FinancialDisclosure>
+  <Member><Prefix>Hon.</Prefix><Last>Khanna</Last><First>Ro</First><Suffix /><FilingType>P</FilingType><StateDst>CA17</StateDst><Year>2026</Year><FilingDate>12/8/2026</FilingDate><DocID>20033001</DocID></Member>
+  <Member><Prefix>Hon.</Prefix><Last>McCaul</Last><First>Michael T.</First><Suffix /><FilingType>P</FilingType><StateDst>TX10</StateDst><Year>2026</Year><FilingDate>12/9/2026</FilingDate><DocID>8221001</DocID></Member>
+  <Member><Prefix>Hon.</Prefix><Last>Someone</Last><First>Old</First><Suffix /><FilingType>P</FilingType><StateDst>NY01</StateDst><Year>2026</Year><FilingDate>10/1/2026</FilingDate><DocID>20030000</DocID></Member>
+  <Member><Prefix>Hon.</Prefix><Last>Annual</Last><First>Filer</First><Suffix /><FilingType>O</FilingType><StateDst>NY02</StateDst><Year>2026</Year><FilingDate>12/9/2026</FilingDate><DocID>10070000</DocID></Member>
+</FinancialDisclosure>

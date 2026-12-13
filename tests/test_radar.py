@@ -1,0 +1,297 @@
+import io
+import json
+import sqlite3
+import zipfile
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+
+from radar import backfill, config, dashboard, db, notify, paper, pipeline, scoring
+from radar.reference import Companies, Legislators, sector_for_sic
+from radar.sources import house, sec_form4, senate
+from radar.sources.congress_common import parse_amount
+
+FX = Path(__file__).parent / "fixtures"
+REF = Path(__file__).parent / "fixtures" / "ref"
+
+
+# ------------------------------------------------------------------ Hilfen
+
+class FakeResp:
+    def __init__(self, body, status=200):
+        self._b = body if isinstance(body, bytes) else body.encode()
+        self.status_code = status
+
+    @property
+    def text(self): return self._b.decode()
+    @property
+    def content(self): return self._b
+    def json(self): return json.loads(self._b)
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+
+class FakeSession:
+    def __init__(self): self.cookies = {"csrftoken": "tok"}
+
+
+class FakeClient:
+    """Bildet URL-Präfixe auf Antworten ab; protokolliert Aufrufe."""
+    def __init__(self, routes): self.routes, self.calls, self.session = routes, [], FakeSession()
+
+    def _find(self, url):
+        self.calls.append(url)
+        for prefix, body in self.routes.items():
+            if url.startswith(prefix):
+                return FakeResp(body() if callable(body) else body)
+        raise RuntimeError(f"unerwartete URL {url}")
+
+    def get(self, url, **kw): return self._find(url)
+    def post(self, url, **kw): return self._find(url)
+
+
+@pytest.fixture
+def con(tmp_path):
+    return db.connect(tmp_path / "t.db")
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    c = config.Config()
+    c.db_path, c.site_dir = tmp_path / "t.db", tmp_path / "site"
+    return c
+
+
+def legislators():
+    return Legislators(yaml.safe_load((REF / "legislators-current.yaml").read_text()),
+                       yaml.safe_load((REF / "committee-membership-current.yaml").read_text()),
+                       yaml.safe_load((REF / "committees-current.yaml").read_text()))
+
+
+def idx_json(xml_name):
+    return json.dumps({"directory": {"item": [{"name": "0001-index.htm"}, {"name": xml_name}]}})
+
+
+SEC_ROUTES = {
+    "https://www.sec.gov/cgi-bin/browse-edgar": (FX / "feed.xml").read_text(),
+    "https://www.sec.gov/Archives/edgar/data/1045810/000123456726000001/index.json": idx_json("form4.xml"),
+    "https://www.sec.gov/Archives/edgar/data/1045810/000123456726000001/form4.xml": (FX / "form4_buy.xml").read_text(),
+    "https://www.sec.gov/Archives/edgar/data/1045810/000765432126000002/index.json": idx_json("doc4.xml"),
+    "https://www.sec.gov/Archives/edgar/data/1045810/000765432126000002/doc4.xml": (FX / "form4_buy2.xml").read_text(),
+    "https://www.sec.gov/Archives/edgar/data/1045810/000555555526000003/index.json": idx_json("x.xml"),
+    "https://www.sec.gov/Archives/edgar/data/1045810/000555555526000003/x.xml": (FX / "form4_grant.xml").read_text(),
+}
+
+
+# ------------------------------------------------------------------ Parser
+
+def test_feed_dedup_and_forms():
+    entries = sec_form4.parse_feed((FX / "feed.xml").read_text())
+    assert [e.accession for e in entries] == ["0001234567-26-000001", "0007654321-26-000002",
+                                             "0005555555-26-000003", "0000999999-26-000004"]
+    assert entries[0].filed == "2026-12-09" and entries[3].form == "4/A"
+
+
+def test_form4_parse_only_code_p():
+    f = sec_form4.parse_form4((FX / "form4_buy.xml").read_text(), "acc")
+    assert f.ticker == "EXSC" and f.issuer_cik == "1045810"
+    assert f.owner["is_officer"] and f.owner["title"] == "Chief Financial Officer"
+    buys = f.purchases()
+    assert len(buys) == 2                      # der Award (Code A) zählt nicht
+    assert sum(b["value"] for b in buys) == pytest.approx(5000 * 120 + 3000 * 121.5)
+    assert pipeline.position_increase(buys) == pytest.approx(8000 / 10000)
+
+
+def test_form4_grant_is_noise():
+    f = sec_form4.parse_form4((FX / "form4_grant.xml").read_text())
+    assert f.purchases() == []
+
+
+def test_amounts():
+    assert parse_amount("$1,001 - $15,000") == (1001, 15000)
+    assert parse_amount("Over $50,000,000") == (50000001, None)
+    assert parse_amount("--") == (None, None)
+
+
+def test_house_index_and_ptr():
+    filings = house.parse_index((FX / "house_index.xml").read_bytes(), 2026)
+    assert [f.doc_id for f in filings] == ["20033001", "8221001", "20030000"]   # nur FilingType P
+    assert filings[0].state == "CA" and filings[0].filed == "2026-12-08"
+    rows = house.parse_ptr_text((FX / "house_ptr.txt").read_text())
+    assert [(r["ticker"], r["tx_type"], r["owner"]) for r in rows] == [
+        ("EXSC", "purchase", "JT"), ("AAPL", "sale", "self"), ("LMT", "purchase", "SP")]
+    assert rows[0]["amount_low"] == 50001 and rows[0]["amount_high"] == 100000
+
+
+def test_house_pdf_roundtrip(tmp_path):
+    reportlab = pytest.importorskip("reportlab")
+    from reportlab.pdfgen import canvas
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf)
+    y = 800
+    for line in (FX / "house_ptr.txt").read_text().splitlines():
+        c.drawString(20, y, line.replace("•", "-"))
+        y -= 14
+    c.save()
+    rows = house.parse_ptr_text(house.pdf_text(buf.getvalue()))
+    assert [r["ticker"] for r in rows] == ["EXSC", "AAPL", "LMT"]
+
+
+def test_senate_parsers():
+    filings = senate.parse_search_rows(json.loads((FX / "senate_search.json").read_text())["data"])
+    assert filings[0].report_id == "aaaa-bbbb-1111" and not filings[0].paper
+    assert filings[1].paper and filings[0].filed == "2026-12-08"
+    rows = senate.parse_ptr_html((FX / "senate_ptr.html").read_text())
+    assert [(r["ticker"], r["tx_type"], r["owner"]) for r in rows] == [("EXSC", "purchase", "self"),
+                                                                       ("XOM", "sale", "JT")]
+    assert rows[0]["amount_low"] == 250001
+
+
+# ------------------------------------------------------------------ Stammdaten
+
+def test_legislator_matching():
+    leg = legislators()
+    assert leg.match("senate", "Tommy", "Tuberville")["state"] == "AL"
+    assert leg.match("house", "Michael T.", "McCaul", "TX")["bioguide"]
+    assert "HSAS" in leg.match("house", "Ro", "Khanna", "CA")["committees"]
+    assert leg.match("house", "Nobody", "Fictional", "ZZ") is None
+
+
+def test_sectors():
+    assert sector_for_sic(3674) == "Tech & Telekom"
+    assert sector_for_sic(3812) == "Rüstung"
+    assert sector_for_sic(2834) == "Gesundheit"
+    assert sector_for_sic(5812) is None
+
+
+# ------------------------------------------------------------------ Routine-Logik
+
+def test_routine_classification(con):
+    for ym in ("2025-12", "2024-12", "2023-12"):
+        con.execute("INSERT INTO insider_activity VALUES ('1', ?)", (ym,))
+    con.execute("INSERT INTO insider_activity VALUES ('2', '2025-03')")
+    assert scoring.classify_routine(con, "1", "2026-12-07", False) == "routine"
+    assert scoring.classify_routine(con, "2", "2026-12-07", False) == "opportunistic"
+    assert scoring.classify_routine(con, "3", "2026-12-07", False) == "unknown"
+    assert scoring.classify_routine(con, "3", "2026-12-07", True) == "opportunistic"
+
+
+def test_score_bounds():
+    hi = scoring.score_insider(value=6e6, routine="opportunistic", is_officer=True, is_director=False, title="CEO",
+                               position_increase=2.0, cluster_buyers=4, congress_overlap=1, plan_10b5_1=False)
+    lo = scoring.score_insider(value=3e5, routine="routine", is_officer=False, is_director=False, title="",
+                               position_increase=0.01, cluster_buyers=1, congress_overlap=0, plan_10b5_1=True)
+    assert hi.score == 100 and lo.score == 0
+
+
+def test_backfill_quarter(con):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("REPORTINGOWNER.tsv", "ACCESSION_NUMBER\tRPTOWNERCIK\tRPTOWNERNAME\n"
+                                         "A1\t0000000042\tX\nA2\t0000000043\tY\n")
+        z.writestr("NONDERIV_TRANS.tsv", "ACCESSION_NUMBER\tNONDERIV_TRANS_SK\tTRANS_DATE\tTRANS_CODE\n"
+                                         "A1\t1\t15-JAN-2024\tP\nA1\t2\t20-FEB-2024\tA\nA2\t3\t2024-03-05\tS\n")
+    assert backfill.load_quarter(con, buf.getvalue()) == 2
+    assert {tuple(r) for r in con.execute("SELECT * FROM insider_activity")} == {("42", "2024-01"), ("43", "2024-03")}
+
+
+# ------------------------------------------------------------------ End-to-End
+
+def test_full_poll(con, cfg, monkeypatch):
+    # Kongress: Abgeordnete + Ticker-/Branchendaten
+    companies = Companies(con, None)
+    con.execute("INSERT INTO company VALUES ('1045810', 'EXSC', 'Example Semi', 3674, 'Semiconductors')")
+    con.execute("INSERT INTO company VALUES ('936468', 'LMT', 'Lockheed', 3760, 'Guided Missiles')")
+    leg = legislators()
+
+    client = FakeClient(SEC_ROUTES)
+    n = pipeline.poll_form4(con, cfg, client)
+    assert n == 2                                         # zwei echte Käufe, der Award ist Rauschen
+    s1 = con.execute("SELECT * FROM signals WHERE id='form4:0001234567-26-000001'").fetchone()
+    assert "Cluster: 2 Insider" in s1["reasons"]
+    assert "Chief Financial Officer" in s1["summary"]
+    assert db.is_seen(con, "form4", "0000999999-26-000004")   # 4/A gesehen, aber nicht ausgewertet
+
+    # zweiter Lauf: nichts Neues, keine Doppel-Signale
+    assert pipeline.poll_form4(con, cfg, FakeClient(SEC_ROUTES)) == 0
+
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as z:
+        z.writestr("2026FD.xml", (FX / "house_index.xml").read_text())
+    senate_routes = {
+        "https://efdsearch.senate.gov/search/home/": '<input name="csrfmiddlewaretoken" value="t">',
+        "https://efdsearch.senate.gov/search/report/data/": (FX / "senate_search.json").read_text(),
+        "https://efdsearch.senate.gov/search/view/ptr/aaaa-bbbb-1111/": (FX / "senate_ptr.html").read_text(),
+    }
+    routes = {"https://disclosures-clerk.house.gov/public_disc/financial-pdfs/": zbuf.getvalue(),
+              "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20033001.pdf": b"pdf",
+              "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/8221001.pdf": b"scan",
+              **senate_routes}
+    texts = {b"pdf": (FX / "house_ptr.txt").read_text(), b"scan": ""}
+    monkeypatch.setattr(house, "pdf_text", lambda b: texts[b])
+    real_fetch = house.fetch_new
+    monkeypatch.setattr(house, "fetch_new", lambda cl, seen, lb: real_fetch(cl, seen, lb, today=date(2026, 12, 10)))
+    real_sfetch = senate.fetch_new
+    monkeypatch.setattr(senate, "fetch_new", lambda cl, seen, lb: real_sfetch(cl, seen, lb, today=date(2026, 12, 10)))
+
+    n = pipeline.poll_congress(con, cfg, FakeClient(routes), leg, companies)
+    assert n == 3                                         # Khanna: EXSC + LMT, Tuberville: EXSC
+    khanna_lmt = con.execute("SELECT * FROM signals WHERE id='house:20033001:LMT'").fetchone()
+    assert "Armed Services" in khanna_lmt["reasons"]      # Rüstungsaktie + Streitkräfte-Ausschuss
+    exsc_sen = con.execute("SELECT * FROM signals WHERE id='senate:aaaa-bbbb-1111:EXSC'").fetchone()
+    assert "Insider-Kauf (Form 4)" in exsc_sen["reasons"] # Überschneidung mit den Form-4-Käufen
+    assert "2 Abgeordnete" in exsc_sen["reasons"]         # Khanna kaufte EXSC ebenfalls
+    kinds = {r[0] for r in con.execute("SELECT kind FROM signals")}
+    assert "congress_paper" in kinds                      # McCaul-Scan + Whitehouse-Papier als Hinweis
+    assert db.is_seen(con, "house", "8221001") and not db.is_seen(con, "house", "20030000")  # alt
+
+    # Push: nur Score >= Schwelle, nie doppelt
+    cfg.push_min_score = 60
+    sent = []
+    monkeypatch.setattr(notify, "_send", lambda urls, t, b, fmt="text": sent.append(t) or True)
+    notify.push_new(con, cfg)
+    first = len(sent)
+    notify.push_new(con, cfg)
+    assert first >= 1 and len(sent) == first
+    scores = [r[0] for r in con.execute("SELECT score FROM signals WHERE kind!='congress_paper'")]
+    assert first == sum(s >= 60 for s in scores)
+
+    # Digest + Dashboard
+    subj, html = notify.build_digest(con, cfg)
+    assert "Signale" in subj and "EXSC" in html and "Scans" in html
+    out = dashboard.build(con, cfg)
+    assert "EXSC" in out.read_text()
+
+
+def test_paper_trading(con, monkeypatch):
+    con.execute("""INSERT INTO signals(id, kind, ticker, name, created_at, score, reasons, summary)
+                   VALUES ('s1', 'insider', 'EXSC', 'x', '2026-11-02T22:00:00Z', 85, '[]', 'a\nb')""")
+    con.execute("INSERT INTO paper(signal_id, ticker) VALUES ('s1', 'EXSC')")
+    days = [(date(2026, 11, 2) + timedelta(days=i)).isoformat() for i in range(0, 40)]
+    stock = [(d, 100 + i) for i, d in enumerate(days)]          # +1 $/Tag
+    bench = [(d, 500.0) for d in days]                          # flach
+    monkeypatch.setattr(paper, "history", lambda c, t, s: bench if t == "SPY" else stock)
+    paper.update(con, None, "SPY", (5, 20, 60))
+    p = con.execute("SELECT * FROM paper").fetchone()
+    assert p["entry_date"] == "2026-11-03" and p["entry_price"] == 101   # erster Tag NACH dem Signal
+    marks = {r["horizon"]: r for r in con.execute("SELECT * FROM paper_marks")}
+    assert set(marks) == {5, 20} and marks[5]["ret"] == pytest.approx(106 / 101 - 1)
+    assert marks[5]["excess"] == pytest.approx(marks[5]["ret"])
+    st = paper.stats(con)
+    assert any(s["kind"] == "alle" and s["band"] == "80–100" and s["horizon"] == 20 for s in st)
+
+
+def test_feed_paging_continues_on_full_pages():
+    def page(start):
+        items = "".join(
+            f"<entry><title>4 - X (1) (Issuer)</title><link href='https://www.sec.gov/Archives/edgar/data/1/"
+            f"{start+i:018d}/a-index.htm'/><id>urn:tag:sec.gov,2008:accession-number="
+            f"{start + i // 2:010d}-26-{start + i // 2:06d}</id></entry>" for i in range(100))
+        return f"<feed xmlns='http://www.w3.org/2005/Atom'>{items}</feed>"
+    pages = iter([page(0), page(1000), "<feed xmlns='http://www.w3.org/2005/Atom'></feed>"])
+    client = FakeClient({"https://www.sec.gov/cgi-bin/browse-edgar": lambda: next(pages)})
+    fresh, _ = sec_form4.fetch_new(client, lambda a: False, max_pages=5)
+    assert len(fresh) == 100 and len([c for c in client.calls if "browse-edgar" in c]) == 3

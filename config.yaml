@@ -1,0 +1,18 @@
+# Insider-Radar – Einstellungen. Geheimnisse (E-Mail, ntfy-Thema) gehören NICHT hierher,
+# sondern in die GitHub Secrets (siehe README).
+
+# Form 4: Mindestsumme der Börsenkäufe (Code P) pro Meldung
+form4_min_value_usd: 250000
+cluster_window_days: 14
+
+# Kongress: Mindest-Untergrenze der gemeldeten Spanne (15001 = ab "$15,001 - $50,000")
+congress_min_amount_usd: 15001
+congress_lookback_days: 7
+
+# Ab welchem Score sofort aufs Handy (ntfy) bzw. in den Tagesbrief
+push_min_score: 75
+digest_min_score: 50
+
+# Paper-Trading
+benchmark: SPY
+horizons_days: [5, 20, 60]

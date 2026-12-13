@@ -1,0 +1,66 @@
+"""Befehle:
+  python -m radar poll          neue Meldungen holen, bewerten, Push-Alerts senden, Dashboard bauen
+  python -m radar daily         Paper-Trading aktualisieren, E-Mail-Brief senden, Dashboard bauen
+  python -m radar backfill      Insider-Historie der letzten 3 Jahre laden (einmalig, ~15 Min.)
+  python -m radar site          nur das Dashboard neu bauen
+  python -m radar test-alert    Testnachricht an alle konfigurierten Kanäle
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from . import backfill, config, dashboard, db, notify, paper, pipeline
+from .http import Client
+from .reference import Companies, load_legislators
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="radar", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["poll", "daily", "backfill", "site", "test-alert"])
+    ap.add_argument("--only", choices=["form4", "congress"], help="nur eine Quelle abfragen")
+    ap.add_argument("--years", type=int, default=3, help="Jahre für backfill")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    cfg = config.load()
+    if "example.com" in cfg.sec_user_agent and args.command in ("poll", "backfill"):
+        logging.warning("Bitte SEC_USER_AGENT mit echter Kontakt-E-Mail setzen (SEC-Vorgabe).")
+    con = db.connect(cfg.db_path)
+    client = Client(cfg.sec_user_agent)
+
+    if args.command == "test-alert":
+        notify.test(cfg)
+        return 0
+    if args.command == "backfill":
+        backfill.run(con, client, args.years)
+        return 0
+    if args.command == "poll":
+        companies = Companies(con, client)
+        if args.only != "form4":
+            companies.refresh_tickers()
+        if args.only in (None, "form4"):
+            try:
+                pipeline.poll_form4(con, cfg, client)
+            except Exception as exc:
+                logging.error("Form-4-Abruf fehlgeschlagen: %s", exc)
+        if args.only in (None, "congress"):
+            try:
+                leg = load_legislators(con, client)
+            except Exception as exc:
+                logging.error("Abgeordnetendaten fehlen (%s) – Ausschuss-Abgleich entfällt", exc)
+                leg = None
+            pipeline.poll_congress(con, cfg, client, leg, companies)
+        notify.push_new(con, cfg)
+    if args.command == "daily":
+        paper.update(con, client, cfg.benchmark, cfg.horizons_days)
+        notify.send_digest(con, cfg)
+    dashboard.build(con, cfg)
+    con.commit()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,17 @@
+Clerk of the House of Representatives • Legislative Resource Center • B81 Cannon Building • Washington, DC 20515
+F I
+Name: Hon. Ro Khanna
+Status: Member
+State/District:CA17
+T
+ID Owner Asset Transaction Date Notification Amount Cap.
+Type Date Gains >
+$200?
+JT Example Semiconductor Corp - Common Stock P 11/20/2026 12/01/2026 $50,001 -
+(EXSC) [ST] $100,000
+F S : New
+S O : Joint Brokerage
+Apple Inc. - Common Stock (AAPL) [ST] S (partial) 11/21/2026 12/01/2026 $15,001 - $50,000
+SP Lockheed Martin Corporation Common Stock (LMT) [ST] P 11/22/2026 12/01/2026 $100,001 - $250,000
+Some Call Option (MSFT) [OP] P 11/22/2026 12/01/2026 $1,001 - $15,000
+* For the complete list of asset type abbreviations, please visit https://fd.house.gov/reference/asset-type-codes.aspx.

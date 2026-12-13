@@ -1,0 +1,86 @@
+"""Einmaliger Rückgriff auf die Handelshistorie der Insider für die Routine-Erkennung.
+
+Quelle: SEC "Insider Transactions Data Sets" (vierteljährliche ZIP-Dateien mit TSV-Tabellen aus
+Form 3/4/5). Gespeichert wird nur, in welchen Monaten ein Insider an der Börse gekauft oder
+verkauft hat (Code P/S) – das hält die Datenbank klein.
+
+Hinweis: URL-Schema und Spaltennamen folgen der SEC-Dokumentation der Datensätze; falls die SEC
+sie ändert, bricht der Rückgriff mit einer klaren Meldung ab, der Live-Betrieb läuft weiter.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import logging
+import zipfile
+from datetime import date, datetime
+
+from .db import kv_set
+
+log = logging.getLogger(__name__)
+
+URL = "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/{y}q{q}_form345.zip"
+
+
+def _ym(s: str) -> str | None:
+    s = (s or "").strip()
+    for fmt in ("%d-%b-%Y", "%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(s.title() if "-" in s and s[3:6].isalpha() else s, fmt).strftime("%Y-%m")
+        except ValueError:
+            pass
+    return None
+
+
+def _tsv(z: zipfile.ZipFile, name: str):
+    member = next((n for n in z.namelist() if n.upper().endswith(name)), None)
+    if member is None:
+        raise KeyError(f"{name} fehlt im Archiv")
+    with z.open(member) as fh:
+        reader = csv.DictReader(io.TextIOWrapper(fh, encoding="utf-8", errors="replace"), delimiter="\t")
+        for row in reader:
+            yield {k.upper(): v for k, v in row.items() if k}
+
+
+def load_quarter(con, zip_bytes: bytes) -> int:
+    z = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    owners: dict[str, list[str]] = {}
+    for r in _tsv(z, "REPORTINGOWNER.TSV"):
+        owners.setdefault(r["ACCESSION_NUMBER"], []).append(r["RPTOWNERCIK"].lstrip("0"))
+    n = 0
+    for r in _tsv(z, "NONDERIV_TRANS.TSV"):
+        if r.get("TRANS_CODE", "").upper() not in ("P", "S"):
+            continue
+        ym = _ym(r.get("TRANS_DATE", ""))
+        if not ym:
+            continue
+        for cik in owners.get(r["ACCESSION_NUMBER"], []):
+            n += con.execute("INSERT OR IGNORE INTO insider_activity(owner_cik, ym) VALUES (?, ?)",
+                             (cik, ym)).rowcount
+    con.commit()
+    return n
+
+
+def run(con, client, years: int = 3, today: date | None = None) -> None:
+    today = today or date.today()
+    cur_q = (today.month - 1) // 3 + 1
+    quarters = []
+    y, q = today.year, cur_q
+    for _ in range(years * 4 + 1):
+        q -= 1
+        if q == 0:
+            y, q = y - 1, 4
+        quarters.append((y, q))
+    ok = 0
+    for y, q in reversed(quarters):
+        try:
+            n = load_quarter(con, client.get(URL.format(y=y, q=q), timeout=300).content)
+            log.info("Insider-Historie %sQ%s: %d Monatseinträge", y, q, n)
+            ok += 1
+        except Exception as exc:
+            log.warning("Insider-Historie %sQ%s nicht geladen: %s", y, q, exc)
+    # Vollständig gilt die Historie nur, wenn mindestens 12 Quartale geladen wurden
+    if ok >= years * 4:
+        kv_set(con, "insider_history_complete", "1")
+    kv_set(con, "insider_history_loaded", f"{ok} Quartale bis {today.isoformat()}")
+    con.commit()
