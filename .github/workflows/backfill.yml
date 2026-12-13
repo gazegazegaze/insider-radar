@@ -1,0 +1,33 @@
+name: Insider-Historie laden (einmalig)
+
+on:
+  workflow_dispatch:
+    inputs:
+      years:
+        description: "Jahre zurück"
+        default: "3"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: radar-state
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: scripts/state.sh load
+      - run: python -m radar backfill --years "${{ github.event.inputs.years }}"
+      - run: scripts/state.sh save
