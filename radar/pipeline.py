@@ -61,7 +61,41 @@ def position_increase(buys: list[dict]) -> float | None:
     return bought / before
 
 
+def ticker_for_cik(con, cik: str) -> str:
+    try:
+        row = con.execute("SELECT ticker FROM company WHERE cik=? AND ticker IS NOT NULL", (cik,)).fetchone()
+    except Exception:          # Tabelle existiert noch nicht
+        return ""
+    return sec_form4.normalize_ticker(row["ticker"]) if row else ""
+
+
+def fixup_tickers(con) -> int:
+    """Bereinigt Ticker bereits gespeicherter Signale (z. B. 'NASDAQ:SVC', 'N/A')."""
+    fixed = 0
+    for r in con.execute("SELECT id, kind, ticker FROM signals WHERE kind='insider'").fetchall():
+        new = sec_form4.normalize_ticker(r["ticker"] or "")
+        if not new and r["id"].startswith("form4:"):
+            row = con.execute("SELECT issuer_cik FROM insider_tx WHERE accession=? LIMIT 1",
+                              (r["id"][6:],)).fetchone()
+            new = ticker_for_cik(con, row["issuer_cik"]) if row else ""
+        if new != (r["ticker"] or ""):
+            con.execute("UPDATE signals SET ticker=? WHERE id=?", (new, r["id"]))
+            con.execute("UPDATE insider_tx SET ticker=? WHERE accession=?", (new, r["id"][6:]))
+            if new:
+                con.execute("INSERT OR IGNORE INTO paper(signal_id, ticker) VALUES (?, ?)", (r["id"], new))
+                con.execute("UPDATE paper SET ticker=?, status='pending' WHERE signal_id=? AND status!='open'",
+                            (new, r["id"]))
+            else:
+                con.execute("DELETE FROM paper WHERE signal_id=?", (r["id"],))
+            log.info("Ticker korrigiert: %s %r -> %r", r["id"], r["ticker"], new)
+            fixed += 1
+    con.commit()
+    return fixed
+
+
 def evaluate_form4(con, cfg, f: sec_form4.Form4) -> dict | None:
+    if not f.ticker:
+        f.ticker = ticker_for_cik(con, f.issuer_cik)
     buys = [b for b in f.purchases() if b["value"]]
     if not buys:
         return None

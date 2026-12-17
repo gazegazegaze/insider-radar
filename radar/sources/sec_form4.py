@@ -69,6 +69,22 @@ def parse_feed(xml_text: str) -> list[FeedEntry]:
     return list(out.values())
 
 
+_BAD_TICKERS = {"", "N/A", "NA", "NONE", "-", "--", "NULL", "TBD"}
+
+
+def normalize_ticker(raw: str) -> str:
+    """'NASDAQ:SVC' -> 'SVC', 'BRK.B' bleibt, 'N/A'/'NONE' -> ''. Mehrere Ticker: der erste."""
+    t = (raw or "").strip().upper()
+    if t in _BAD_TICKERS:
+        return ""
+    if ":" in t:
+        t = t.split(":")[-1]
+    t = re.split(r"[\s,;/]+", t.strip())[0] if t.strip() else ""
+    if t in _BAD_TICKERS or not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,7}", t):
+        return ""
+    return t
+
+
 def _val(node: ET.Element | None, path: str) -> str:
     if node is None:
         return ""
@@ -96,7 +112,7 @@ def parse_form4(xml_text: str, accession: str = "", url: str = "") -> Form4:
     f = Form4(accession=accession, url=url)
     f.issuer_cik = _val(root, "issuer/issuerCik").lstrip("0")
     f.issuer_name = _val(root, "issuer/issuerName")
-    f.ticker = _val(root, "issuer/issuerTradingSymbol").upper()
+    f.ticker = normalize_ticker(_val(root, "issuer/issuerTradingSymbol"))
     f.plan_10b5_1 = _flag(_val(root, "aff10b5One"))
     for ro in root.findall("reportingOwner"):
         rel = ro.find("reportingOwnerRelationship")

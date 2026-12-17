@@ -2,6 +2,7 @@
   python -m radar poll          neue Meldungen holen, bewerten, Push-Alerts senden, Dashboard bauen
   python -m radar daily         Paper-Trading aktualisieren, E-Mail-Brief senden, Dashboard bauen
   python -m radar backfill      Insider-Historie der letzten 3 Jahre laden (einmalig, ~15 Min.)
+  python -m radar planspiel     Planspiel-Portfolios neu bewerten
   python -m radar site          nur das Dashboard neu bauen
   python -m radar test-alert    Testnachricht an alle konfigurierten Kanäle
 """
@@ -11,14 +12,14 @@ import argparse
 import logging
 import sys
 
-from . import backfill, config, dashboard, db, notify, paper, pipeline
+from . import backfill, config, dashboard, db, notify, paper, pipeline, planspiel
 from .http import Client
 from .reference import Companies, load_legislators
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="radar", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["poll", "daily", "backfill", "site", "test-alert"])
+    ap.add_argument("command", choices=["poll", "daily", "backfill", "site", "planspiel", "test-alert"])
     ap.add_argument("--only", choices=["form4", "congress"], help="nur eine Quelle abfragen")
     ap.add_argument("--years", type=int, default=3, help="Jahre für backfill")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -43,6 +44,8 @@ def main(argv=None) -> int:
     if args.command == "backfill":
         backfill.run(con, client, args.years)
         return 0
+    if args.command in ("poll", "daily", "planspiel"):
+        pipeline.fixup_tickers(con)
     if args.command == "poll":
         companies = Companies(con, client)
         if args.only != "form4":
@@ -63,6 +66,11 @@ def main(argv=None) -> int:
     if args.command == "daily":
         paper.update(con, client, cfg.benchmark, cfg.horizons_days)
         notify.send_digest(con, cfg)
+    if args.command in ("poll", "daily", "planspiel"):
+        try:
+            planspiel.compute(con)
+        except Exception as exc:
+            logging.error("Planspiel nicht berechnet: %s", exc)
     dashboard.build(con, cfg)
     con.commit()
     return 0

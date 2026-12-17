@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import paper
+from . import paper, planspiel
 from .db import kv_get
 
 TEMPLATE = r"""<!DOCTYPE html>
@@ -65,6 +65,14 @@ td.num,th.num{text-align:right;white-space:nowrap}td.d{white-space:nowrap}
 <p>Form-4-Käufe (Code P) und Kongress-Meldungen · Stand __UPDATED__ · Paper-Trading, keine Anlageberatung</p></header>
 <main>
 <div class="tiles" id="tiles"></div>
+<section id="ps"><h2>Planspiel: je Signal 1.000 € zum nächsten Eröffnungskurs</h2>
+<div class="tiles" id="psTiles"></div>
+<details><summary class="why" style="cursor:pointer">Einzelne Käufe anzeigen</summary>
+<div class="wrap"><table id="psPos"><thead><tr><th>Ticker</th><th class="num">Score</th><th>Kauf am</th>
+<th class="num">Kaufkurs</th><th class="num">Jetzt</th><th class="num">G/V €</th><th class="num">G/V %</th></tr></thead><tbody></tbody></table></div>
+</details>
+<p class="note" id="psNote"></p>
+</section>
 <section><h2>Paper-Trading: Ø Rendite über SPY</h2>
 <div class="wrap"><table id="stats"><thead><tr><th>Art</th><th>Score</th><th class="num">Horizont</th>
 <th class="num">Signale</th><th class="num">Ø Rendite</th><th class="num">Ø über SPY</th><th class="num">Trefferquote</th></tr></thead><tbody></tbody></table></div>
@@ -106,6 +114,23 @@ document.querySelector("#stats tbody").innerHTML = D.stats.length ? D.stats.map(
 <td class="num">${s.n}</td><td class="num ${cls(s.avg_ret)}">${pct(s.avg_ret)}</td>
 <td class="num ${cls(s.avg_excess)}">${pct(s.avg_excess)}</td><td class="num">${Math.round(s.hit_rate*100)} %</td></tr>`).join("")
  : `<tr><td colspan="7" class="why">Noch keine abgeschlossenen Horizonte – die ersten Werte erscheinen 5 Handelstage nach dem ersten Signal.</td></tr>`;
+
+const P = D.planspiel;
+if (!P) { $("ps").style.display = "none"; } else {
+ const eur = v => (v>=0?"+":"") + v.toLocaleString("de-DE",{minimumFractionDigits:2,maximumFractionDigits:2}) + " €";
+ const eur0 = v => v.toLocaleString("de-DE",{maximumFractionDigits:0}) + " €";
+ $("psTiles").innerHTML = P.books.map(b => `<div class="tile"><div class="l">Score ab ${b.threshold} · ${b.n} Käufe · ${eur0(b.invested)}</div>
+  <div class="v ${cls(b.pl)}">${b.n ? eur(b.pl) : "–"}</div>
+  <div class="l">${b.n ? pct(b.pl_pct) + " · gleich viel in SPY: " + eur(b.spy_pl) : "noch kein Signal"}</div></div>`).join("");
+ $("psPos").querySelector("tbody").innerHTML = P.positions.slice().sort((a,b)=>b.score-a.score||b.pl_pct-a.pl_pct).map(p => `<tr>
+  <td><b>${esc(p.ticker)}</b><div class="why">${esc((p.name||"").slice(0,40))}</div></td><td class="num">${p.score}</td>
+  <td class="d">${p.entry_date}</td><td class="num">${p.entry_usd.toFixed(2)} $</td><td class="num">${p.last_usd.toFixed(2)} $</td>
+  <td class="num ${cls(p.pl_eur)}">${eur(p.pl_eur)}</td><td class="num ${cls(p.pl_pct)}">${pct(p.pl_pct)}</td></tr>`).join("");
+ $("psNote").textContent = `Bewertet ${P.as_of.replace("T"," ").replace("Z"," UTC")}, EUR/USD ${P.eurusd.toFixed(4)}. `
+  + "Mehrere Signale zum selben Ticker am selben Tag = ein Kauf. Ohne Gebühren, Spread und Steuern."
+  + (P.waiting.length ? " Warten auf Börsenöffnung: " + P.waiting.join(", ") + "." : "")
+  + (P.no_price.length ? " Ohne Kurs: " + P.no_price.join(", ") + "." : "");
+}
 
 let sortK = "created_at", sortDir = -1;
 function render(){
@@ -150,7 +175,8 @@ def build(con, cfg) -> Path:
         "open": con.execute("SELECT COUNT(*) FROM paper WHERE status='open'").fetchone()[0],
         "excess20": hi20,
     }
-    data = {"signals": signals, "stats": stats, "tiles": tiles, "push_min": cfg.push_min_score}
+    data = {"signals": signals, "stats": stats, "tiles": tiles, "push_min": cfg.push_min_score,
+            "planspiel": planspiel.load(con)}
     hist = kv_get(con, "insider_history_loaded")
     html = (TEMPLATE
             .replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/"))

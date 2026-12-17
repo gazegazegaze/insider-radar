@@ -304,3 +304,37 @@ def test_backfill_without_extension(con):
         z.writestr("2026q3/NONDERIV_TRANS.txt", "ACCESSION_NUMBER\tTRANS_DATE\tTRANS_CODE\nA1\t03-SEP-2026\tP\n")
         z.writestr("form345_metadata.json", "{}")
     assert backfill.load_quarter(con, buf.getvalue()) == 1
+
+
+def test_normalize_ticker():
+    n = sec_form4.normalize_ticker
+    assert n("NASDAQ:SVC") == "SVC" and n("brk.b") == "BRK.B" and n("N/A") == "" and n("NONE") == ""
+    assert n("ABC, DEF") == "ABC" and n("") == ""
+
+
+def test_planspiel(con, monkeypatch):
+    from radar import planspiel, prices
+    # Signal 1: Mo 15.12. 22:00 UTC (nach Börsenschluss) -> Kauf Di 16.12. zur Eröffnung
+    # Signal 2: Di 16.12. 12:00 UTC (vor 9:30 ET)         -> Kauf Di 16.12. zur Eröffnung (gleicher Tag)
+    # Signal 3: gleicher Ticker/Tag wie 1 -> kein zweiter Kauf
+    for sid, t, score, ts in [("a", "AAA", 85, "2026-12-15T22:00:00Z"), ("b", "BBB", 72, "2026-12-16T12:00:00Z"),
+                              ("c", "AAA", 60, "2026-12-15T23:00:00Z"), ("d", "CCC", 40, "2026-12-15T23:00:00Z"),
+                              ("e", "DDD", 55, "2026-12-17T16:00:00Z")]:
+        con.execute("INSERT INTO signals(id, kind, ticker, name, created_at, score, reasons, summary) "
+                    "VALUES (?, 'insider', ?, ?, ?, ?, '[]', 'x')", (sid, t, t, ts, score))
+    bars = lambda o16, o17: [{"d": "2026-12-15", "o": 9, "c": 9}, {"d": "2026-12-16", "o": o16, "c": o16},
+                             {"d": "2026-12-17", "o": o17, "c": o17}]
+    fake = {"AAA": {"bars": bars(10, 11), "last": 12.0, "last_time": ""},
+            "BBB": {"bars": bars(20, 20), "last": 18.0, "last_time": ""},
+            "DDD": {"bars": bars(5, 5)[:2], "last": 5.0, "last_time": ""},
+            "SPY": {"bars": bars(500, 505), "last": 510.0, "last_time": "t"},
+            "EURUSD=X": {"bars": bars(1.10, 1.10), "last": 1.10, "last_time": ""}}
+    monkeypatch.setattr(prices, "data", lambda t: fake.get(t))
+    r = planspiel.compute(con)
+    books = {b["threshold"]: b for b in r["books"]}
+    assert books[80]["n"] == 1 and books[70]["n"] == 2 and books[50]["n"] == 2   # AAA nur einmal, DDD wartet
+    assert books[80]["pl"] == pytest.approx(200.0)                             # 10 -> 12 $ = +20 %
+    assert books[70]["pl"] == pytest.approx(200.0 - 100.0)                     # BBB 20 -> 18 $ = −10 %
+    assert books[80]["spy_pl"] == pytest.approx(1000 * (510 / 500 - 1))
+    assert r["waiting"] == ["DDD"]
+    assert planspiel.load(con)["books"][0]["threshold"] == 80
