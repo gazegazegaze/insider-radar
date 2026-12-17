@@ -15,21 +15,24 @@ import requests
 
 log = logging.getLogger(__name__)
 
-YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=1y&interval=1d"
-UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"
+HOSTS = ("query1.finance.yahoo.com", "query2.finance.yahoo.com")
+YAHOO = "https://{host}/v8/finance/chart/{sym}?range=1y&interval=1d"
+# Neutrale App-Kennung ohne persönliche Daten (keine E-Mail, kein Konto-/Repo-Name).
+# Eine vorgetäuschte Browser-Kennung beantwortet Yahoo von GitHub-Servern aus mit 429.
+UA = "insider-radar/1.0"
 
 _session = requests.Session()
-_session.headers.update({"User-Agent": UA})
+_session.headers.update({"User-Agent": UA, "Accept": "application/json"})
 _cache: dict[str, dict | None] = {}
 
 
 def _fetch(ticker: str) -> dict | None:
     sym = ticker.replace(".", "-") if not ticker.endswith("=X") else ticker
-    for attempt in range(2):
+    for attempt, host in enumerate(HOSTS * 2):
         try:
-            r = _session.get(YAHOO.format(sym=sym), timeout=15)
-            if r.status_code == 429 and attempt == 0:
-                time.sleep(5)
+            r = _session.get(YAHOO.format(host=host, sym=sym), timeout=15)
+            if r.status_code == 429 and attempt < 3:
+                time.sleep(2 + 3 * attempt)
                 continue
             r.raise_for_status()
             res = (r.json().get("chart") or {}).get("result") or []
