@@ -97,6 +97,7 @@ Radar nichts; die Signale stehen dann nur im Dashboard.
 | Cluster: 2 / 3+ Insider derselben Firma binnen 14 Tagen | +15 / +25 | Heuristik |
 | Auch Kongress-Kauf binnen 30 Tagen | +10 | Heuristik |
 | Vorab geplanter 10b5-1-Kauf | −30 | Heuristik |
+| Form 4 mehr als 7 Tage nach dem Kauf gemeldet | −20 | Heuristik (Frist: 2 Geschäftstage) |
 | **Kongress** | | |
 | Untergrenze 15 Tsd. / 50 Tsd. / 100 Tsd. / 250 Tsd. / 1 Mio. $ | 10 / 15 / 20 / 25 / 30 | Heuristik |
 | Ausschuss beaufsichtigt die Branche der Aktie | +25 | Heuristik |
