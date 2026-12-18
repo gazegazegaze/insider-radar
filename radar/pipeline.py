@@ -113,7 +113,8 @@ def evaluate_form4(con, cfg, f: sec_form4.Form4) -> dict | None:
         is_officer=owner.get("is_officer", False), is_director=owner.get("is_director", False),
         title=owner.get("title", ""), position_increase=position_increase(buys),
         cluster_buyers=scoring.cluster_buyers(con, f.issuer_cik, tx_date, cfg.cluster_window_days),
-        congress_overlap=scoring.congress_buys(con, f.ticker, tx_date), plan_10b5_1=f.plan_10b5_1)
+        congress_overlap=scoring.congress_buys(con, f.ticker, tx_date), plan_10b5_1=f.plan_10b5_1,
+        filing_delay_days=(date.today() - date.fromisoformat(tx_date)).days if tx_date else None)
     role = owner.get("title") or ("Direktor" if owner.get("is_director") else
                                   "10-%-Eigner" if owner.get("is_ten_pct") else "Insider")
     summary = "\n".join([

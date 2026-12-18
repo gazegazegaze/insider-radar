@@ -185,6 +185,10 @@ def test_score_bounds():
     lo = scoring.score_insider(value=3e5, routine="routine", is_officer=False, is_director=False, title="",
                                position_increase=0.01, cluster_buyers=1, congress_overlap=0, plan_10b5_1=True)
     assert hi.score == 100 and lo.score == 0
+    base = dict(value=2e6, routine="opportunistic", is_officer=True, is_director=False, title="CEO",
+                position_increase=0.6, cluster_buyers=1, congress_overlap=0, plan_10b5_1=False)
+    fresh, late = scoring.score_insider(**base, filing_delay_days=2), scoring.score_insider(**base, filing_delay_days=228)
+    assert fresh.score - late.score == 20 and any("verspätet" in r for r in late.reasons)
 
 
 def test_backfill_quarter(con):

@@ -65,7 +65,7 @@ def size_points(value: float) -> int:
 
 def score_insider(*, value: float, routine: str, is_officer: bool, is_director: bool,
                   title: str, position_increase: float | None, cluster_buyers: int,
-                  congress_overlap: int, plan_10b5_1: bool) -> Scored:
+                  congress_overlap: int, plan_10b5_1: bool, filing_delay_days: int | None = None) -> Scored:
     s = Scored(0)
     s.add(size_points(value), f"Kaufsumme {fmt_usd(value)}")
     s.add({"opportunistic": 20, "unknown": 8, "routine": -20}[routine],
@@ -87,6 +87,9 @@ def score_insider(*, value: float, routine: str, is_officer: bool, is_director: 
         s.add(10, f"auch Kongress-Kauf binnen 30 Tagen ({congress_overlap})")
     if plan_10b5_1:
         s.add(-30, "vorab geplanter 10b5-1-Kauf")
+    # Form 4 ist binnen 2 Geschäftstagen fällig; deutlich spätere Meldungen sind kein frisches Signal mehr
+    if filing_delay_days is not None and filing_delay_days > 7:
+        s.add(-20, f"verspätet gemeldet ({filing_delay_days} Tage nach dem Kauf)")
     return s.done()
 
 
