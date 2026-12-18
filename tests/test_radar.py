@@ -338,3 +338,13 @@ def test_planspiel(con, monkeypatch):
     assert books[80]["spy_pl"] == pytest.approx(1000 * (510 / 500 - 1))
     assert r["waiting"] == ["DDD"]
     assert planspiel.load(con)["books"][0]["threshold"] == 80
+
+    # Verspätete Meldung: Trade im Mai, Signal im Dezember -> wird nicht gekauft
+    con.execute("INSERT INTO signals(id, kind, ticker, name, created_at, score, reasons, summary) "
+                "VALUES ('form4:OLD', 'insider', 'BBB', 'x', '2026-12-15T22:00:00Z', 90, '[]', 'x')")
+    con.execute("INSERT INTO insider_tx(accession, line, ticker, tx_date, code) VALUES ('OLD', 0, 'BBB', '2026-05-04', 'P')")
+    r = planspiel.compute(con, max_trade_age_days=7)
+    assert [o["ticker"] for o in r["too_old"]] == ["BBB"] and r["too_old"][0]["age_days"] == 225
+    assert {b["threshold"]: b["n"] for b in r["books"]}[80] == 1                 # nur AAA, nicht der Nachzügler
+    r = planspiel.compute(con, max_trade_age_days=None)
+    assert {b["threshold"]: b["n"] for b in r["books"]}[80] == 2                 # ohne Filter mit Nachzügler

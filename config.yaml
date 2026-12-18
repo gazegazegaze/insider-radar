@@ -13,6 +13,10 @@ congress_lookback_days: 7
 push_min_score: 75
 digest_min_score: 50
 
+# Planspiel: nur Trades kaufen, die beim Signal höchstens so viele Kalendertage alt sind
+# (Form 4 kommt normalerweise nach 2 Geschäftstagen, Kongress-Meldungen bis 45 Tage später)
+planspiel_max_trade_age_days: 7
+
 # Paper-Trading
 benchmark: SPY
 horizons_days: [5, 20, 60]

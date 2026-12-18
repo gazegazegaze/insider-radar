@@ -32,6 +32,9 @@ class Config:
     push_urls: list[str] = field(default_factory=list)    # Apprise-URLs, z. B. ntfys://ntfy.sh/topic
     digest_urls: list[str] = field(default_factory=list)  # Apprise-URLs, z. B. mailtos://...
 
+    # Planspiel: nur Trades kaufen, die beim Signal höchstens so viele Tage alt sind (leer = aus)
+    planspiel_max_trade_age_days: int | None = 7
+
     # Paper-Trading
     benchmark: str = "SPY"
     horizons_days: tuple[int, ...] = (5, 20, 60)

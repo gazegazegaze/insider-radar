@@ -68,7 +68,7 @@ def main(argv=None) -> int:
         notify.send_digest(con, cfg)
     if args.command in ("poll", "daily", "planspiel"):
         try:
-            planspiel.compute(con)
+            planspiel.compute(con, cfg.planspiel_max_trade_age_days)
         except Exception as exc:
             logging.error("Planspiel nicht berechnet: %s", exc)
     dashboard.build(con, cfg)

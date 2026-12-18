@@ -119,6 +119,8 @@ const P = D.planspiel;
 if (!P) { $("ps").style.display = "none"; } else {
  const eur = v => (v>=0?"+":"") + v.toLocaleString("de-DE",{minimumFractionDigits:2,maximumFractionDigits:2}) + " €";
  const eur0 = v => v.toLocaleString("de-DE",{maximumFractionDigits:0}) + " €";
+ $("ps").querySelector("h2").textContent = "Planspiel: je Signal 1.000 € zum nächsten Eröffnungskurs"
+  + (P.max_trade_age_days != null ? ` (nur Trades ≤ ${P.max_trade_age_days} Tage alt)` : "");
  $("psTiles").innerHTML = P.books.map(b => `<div class="tile"><div class="l">Score ab ${b.threshold} · ${b.n} Käufe · ${eur0(b.invested)}</div>
   <div class="v ${cls(b.pl)}">${b.n ? eur(b.pl) : "–"}</div>
   <div class="l">${b.n ? pct(b.pl_pct) + " · gleich viel in SPY: " + eur(b.spy_pl) : "noch kein Signal"}</div></div>`).join("");
@@ -128,6 +130,8 @@ if (!P) { $("ps").style.display = "none"; } else {
   <td class="num ${cls(p.pl_eur)}">${eur(p.pl_eur)}</td><td class="num ${cls(p.pl_pct)}">${pct(p.pl_pct)}</td></tr>`).join("");
  $("psNote").textContent = `Bewertet ${P.as_of.replace("T"," ").replace("Z"," UTC")}, EUR/USD ${P.eurusd.toFixed(4)}. `
   + "Mehrere Signale zum selben Ticker am selben Tag = ein Kauf. Ohne Gebühren, Spread und Steuern."
+  + (P.max_trade_age_days != null ? ` Nur Trades, die beim Signal höchstens ${P.max_trade_age_days} Tage alt waren`
+     + ((P.too_old||[]).length ? " – ausgelassen: " + P.too_old.map(o => `${o.ticker} (${o.age_days} Tage)`).join(", ") : "") + "." : "")
   + (P.waiting.length ? " Warten auf Börsenöffnung: " + P.waiting.join(", ") + "." : "")
   + (P.no_price.length ? " Ohne Kurs: " + P.no_price.join(", ") + "." : "");
 }

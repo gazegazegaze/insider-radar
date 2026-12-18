@@ -6,6 +6,10 @@ Mehrere Signale zum selben Ticker am selben Einstiegstag zählen als ein Kauf.
 Euro werden zum EUR/USD-Schlusskurs des Einstiegstags getauscht; bewertet wird zum aktuellen Kurs
 und aktuellen Wechselkurs. Gebühren, Spread und Steuern sind nicht berücksichtigt.
 Zum Vergleich wird dasselbe Geld zu denselben Zeitpunkten in den S&P-500-ETF SPY gesteckt.
+
+Aktualitätsfilter: Gekauft wird nur, wenn der gemeldete Trade beim Signal höchstens
+`max_trade_age_days` Kalendertage alt war. Verspätete Meldungen (z. B. Form 4 Monate nach dem Kauf,
+Kongress-Meldungen nach bis zu 45 Tagen) bleiben außen vor – der Informationsvorsprung ist dann weg.
 """
 from __future__ import annotations
 
@@ -43,22 +47,36 @@ def _fx_on(fx: dict, day: str) -> float | None:
     return rate
 
 
-def compute(con) -> dict:
+TRADE_DATE_SQL = """
+    CASE WHEN s.kind = 'insider'
+         THEN (SELECT MIN(tx_date) FROM insider_tx WHERE accession = substr(s.id, 7))
+         ELSE (SELECT MIN(tx_date) FROM congress_tx c
+               WHERE c.chamber || ':' || c.report_id || ':' || c.ticker = s.id) END"""
+
+
+def compute(con, max_trade_age_days: int | None = 7) -> dict:
     fx = prices.data("EURUSD=X")
     spy = prices.data("SPY")
     if not fx or not spy or not fx["bars"]:
         raise RuntimeError("Wechselkurs oder SPY-Kurse nicht verfügbar")
     fx_now = fx["last"]
     sigs = con.execute(
-        """SELECT id, kind, ticker, name, score, created_at FROM signals
-           WHERE kind IN ('insider', 'congress') AND ticker != '' AND score >= ?
-           ORDER BY created_at""", (min(THRESHOLDS),)).fetchall()
+        f"""SELECT s.id, s.kind, s.ticker, s.name, s.score, s.created_at, {TRADE_DATE_SQL} AS trade_date
+            FROM signals s
+            WHERE s.kind IN ('insider', 'congress') AND s.ticker != '' AND s.score >= ?
+            ORDER BY s.created_at""", (min(THRESHOLDS),)).fetchall()
 
     positions = []          # je Signal mit Einstieg
-    waiting, no_price = [], []
+    waiting, no_price, too_old = [], [], []
     seen: set[tuple] = set()
     for s in sigs:
         t0 = datetime.strptime(s["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if max_trade_age_days is not None and s["trade_date"]:
+            age = (t0.date() - datetime.fromisoformat(s["trade_date"]).date()).days
+            if age > max_trade_age_days:
+                too_old.append({"ticker": s["ticker"], "score": s["score"], "trade_date": s["trade_date"],
+                                "age_days": age})
+                continue
         d = prices.data(s["ticker"])
         if not d or not d["bars"]:
             no_price.append(s["ticker"])
@@ -108,6 +126,7 @@ def compute(con) -> dict:
         "price_time": spy["last_time"], "eurusd": fx_now,
         "books": books, "positions": positions,
         "waiting": sorted(set(waiting)), "no_price": sorted(set(no_price)),
+        "max_trade_age_days": max_trade_age_days, "too_old": too_old,
     }
     kv_set(con, "planspiel", json.dumps(result))
     con.commit()
@@ -119,6 +138,9 @@ def compute(con) -> dict:
         log.info("Planspiel: warten auf Börsenöffnung: %s", ", ".join(result["waiting"]))
     if no_price:
         log.info("Planspiel: keine Kurse für %s", ", ".join(result["no_price"]))
+    for o in too_old:
+        log.info("Planspiel: %s (Score %d) ausgelassen – Trade vom %s, beim Signal %d Tage alt",
+                 o["ticker"], o["score"], o["trade_date"], o["age_days"])
     for p in sorted(positions, key=lambda p: -p["score"]):
         log.info("  %-6s Score %3d  Kauf %s @ %.2f $  jetzt %.2f $  %+.2f € (%+.1f%%)", p["ticker"], p["score"],
                  p["entry_date"], p["entry_usd"], p["last_usd"], p["pl_eur"], p["pl_pct"] * 100)
