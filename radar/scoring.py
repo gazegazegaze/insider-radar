@@ -36,7 +36,11 @@ class Scored:
 # ---------------------------------------------------------------- Routine-Erkennung
 
 def classify_routine(con, owner_cik: str, tx_date: str, history_complete: bool) -> str:
-    """'routine' | 'opportunistic' | 'unknown' nach Cohen/Malloy/Pomorski."""
+    """'routine' | 'opportunistic' | 'unknown', angelehnt an Cohen/Malloy/Pomorski.
+
+    Ohne einen einzigen früheren Handelsmonat seit Beginn des drittletzten Jahres lässt sich kein Muster
+    beurteilen -> 'unknown'. (Die Studie ist strenger: Sie verlangt Trades in jedem der drei Vorjahre.)
+    """
     y, m = int(tx_date[:4]), tx_date[5:7]
     months = [f"{y - k}-{m}" for k in (1, 2, 3)]
     hits = con.execute(
@@ -44,13 +48,9 @@ def classify_routine(con, owner_cik: str, tx_date: str, history_complete: bool) 
         (owner_cik, *months)).fetchone()[0]
     if hits == 3:
         return "routine"
-    if history_complete:
-        return "opportunistic"
-    # Ohne vollständige Historie: nur sicher, wenn in den Vorjahren nachweislich gehandelt wurde,
-    # aber nicht in jedem Jahr im selben Monat.
     any_hist = con.execute(
-        "SELECT 1 FROM insider_activity WHERE owner_cik=? AND ym BETWEEN ? AND ? LIMIT 1",
-        (owner_cik, f"{y - 3}-01", f"{y - 1}-12")).fetchone()
+        "SELECT 1 FROM insider_activity WHERE owner_cik=? AND ym >= ? AND ym < ? LIMIT 1",
+        (owner_cik, f"{y - 3}-01", tx_date[:7])).fetchone()
     return "opportunistic" if any_hist else "unknown"
 
 
@@ -70,7 +70,7 @@ def score_insider(*, value: float, routine: str, is_officer: bool, is_director: 
     s.add(size_points(value), f"Kaufsumme {fmt_usd(value)}")
     s.add({"opportunistic": 20, "unknown": 8, "routine": -20}[routine],
           {"opportunistic": "opportunistisch (kein Routinemuster)",
-           "unknown": "Routine-Status unbekannt",
+           "unknown": "keine Handelshistorie, Muster unbekannt",
            "routine": "Routinekäufer (gleicher Monat in 3 Vorjahren)"}[routine])
     if is_officer or is_director:
         s.add(5, f"{title or ('Direktor' if is_director else 'Officer')}")
@@ -130,24 +130,51 @@ def score_congress(*, amount_low: float | None, amount_high: float | None, commi
 
 # ---------------------------------------------------------------- Kontextabfragen
 
-def cluster_buyers(con, issuer_cik: str, tx_date: str, window: int = 14) -> int:
+def _known_clause(source_sql: str, key_sql: str, as_of: str | None) -> tuple[str, list]:
+    """Beschränkt auf Meldungen, die der Radar zum Zeitpunkt as_of schon kannte (gegen Rückschau-Fehler).
+
+    3 Minuten Toleranz: 'gesehen' wird am Ende desselben Laufs vermerkt, in dem das Signal entsteht."""
+    if as_of is None:
+        return "", []
+    return (f""" AND EXISTS (SELECT 1 FROM seen k WHERE k.source={source_sql} AND k.key={key_sql}
+                 AND k.seen_at <= datetime(?, '+3 minutes'))""", [as_of])
+
+
+def cluster_buyers(con, issuer_cik: str, tx_date: str, window: int = 14, as_of: str | None = None) -> int:
+    """Zahl unabhängiger Käufer. Meldungen zählen als EIN Käufer, wenn sie einen Meldepflichtigen teilen
+    oder denselben Kauf melden (gleicher Tag, Stückzahl, Preis UND gleicher Bestand danach)."""
+    from .sources.sec_form4 import is_common
     d = date.fromisoformat(tx_date)
-    return con.execute(
-        """SELECT COUNT(DISTINCT owner_cik) FROM insider_tx
-           WHERE issuer_cik=? AND code='P' AND tx_date BETWEEN ? AND ?""",
-        (issuer_cik, (d - timedelta(days=window)).isoformat(), (d + timedelta(days=window)).isoformat()),
-    ).fetchone()[0]
+    clause, extra = _known_clause("'form4'", "t.accession", as_of)
+    rows = con.execute(
+        f"""SELECT t.* FROM insider_tx t
+            WHERE t.issuer_cik=? AND t.code='P' AND t.tx_date BETWEEN ? AND ?{clause}""",
+        [issuer_cik, (d - timedelta(days=window)).isoformat(), (d + timedelta(days=window)).isoformat(), *extra])
+    groups: list[set] = []
+    for r in rows:
+        if not is_common(r["security"]):
+            continue
+        keys = {("cik", c) for c in (r["owner_ciks"] or r["owner_cik"] or "").split(",") if c}
+        if r["shares_after"] is not None:
+            keys.add(("tx", r["tx_date"], r["shares"], r["price"], r["shares_after"]))
+        for g in [g for g in groups if g & keys]:
+            keys |= g
+            groups.remove(g)
+        groups.append(keys)
+    return len(groups)
 
 
-def congress_buys(con, ticker: str, around: str, days: int = 30, exclude_member: str | None = None) -> int:
+def congress_buys(con, ticker: str, around: str, days: int = 30, exclude_member: str | None = None,
+                  as_of: str | None = None) -> int:
     if not ticker:
         return 0
     d = date.fromisoformat(around)
-    q = """SELECT COUNT(DISTINCT COALESCE(bioguide, member)) FROM congress_tx
-           WHERE ticker=? AND tx_type='purchase' AND tx_date BETWEEN ? AND ?"""
-    args = [ticker, (d - timedelta(days=days)).isoformat(), (d + timedelta(days=days)).isoformat()]
+    clause, extra = _known_clause("t.chamber", "t.report_id", as_of)
+    q = f"""SELECT COUNT(DISTINCT COALESCE(t.bioguide, t.member)) FROM congress_tx t
+            WHERE t.ticker=? AND t.tx_type='purchase' AND t.tx_date BETWEEN ? AND ?{clause}"""
+    args = [ticker, (d - timedelta(days=days)).isoformat(), (d + timedelta(days=days)).isoformat(), *extra]
     if exclude_member:
-        q += " AND COALESCE(bioguide, member) != ?"
+        q += " AND COALESCE(t.bioguide, t.member) != ?"
         args.append(exclude_member)
     return con.execute(q, args).fetchone()[0]
 

@@ -46,7 +46,24 @@ class Form4:
         return self.owners[0] if self.owners else {}
 
     def purchases(self) -> list[dict]:
-        return [t for t in self.transactions if t["code"] == "P" and t["acq_disp"] == "A"]
+        """Käufe (Code P) von Stammaktien; Vorzugsanteile, Anleihen, Warrants usw. zählen nicht."""
+        return [t for t in self.transactions
+                if t["code"] == "P" and t["acq_disp"] == "A" and is_common(t["security"])]
+
+
+_COMMON_RE = re.compile(r"\b(common|ordinary)\b", re.I)
+_OTHER_RE = re.compile(r"\b(preferred|preference|warrants?|notes?|debentures?|bonds?|munifund|rights?)\b"
+                       r"|\b(VMTP|VRDP|VMFP|MRPS?)\b", re.I)
+
+
+def is_common(title: str | None) -> bool:
+    """True für Stammaktien. Entscheidend ist, was im Titel zuerst steht:
+    'Common Stock (incl. preferred stock purchase rights)' ja, 'Preferred, convertible into Common' nein."""
+    other = _OTHER_RE.search(title or "")
+    if not other:
+        return True
+    common = _COMMON_RE.search(title or "")
+    return bool(common and common.start() < other.start())
 
 
 def parse_feed(xml_text: str) -> list[FeedEntry]:
@@ -167,9 +184,12 @@ def fetch_new(client: Client, is_seen, max_pages: int = 10
         new = [e for e in entries if not is_seen(e.accession) and e.accession not in taken]
         taken.update(e.accession for e in new)
         fresh.extend(new)
-        if len(new) < len(entries) or raw_count < 100:   # Bekanntes erreicht oder letzte Seite
+        # Nur aufhören, wenn eine frühere Abfrage diese Meldungen schon kannte. Einträge, die lediglich in
+        # DIESEM Lauf doppelt auftauchen (Issuer/Owner auf zwei Seiten verteilt), sind kein Abbruchgrund.
+        if any(is_seen(e.accession) for e in entries) or raw_count < 100:
             break
     results = []
+    failed: set[str] = set()
     for e in fresh:
         if e.form != "4":             # 4/A (Korrekturen) überspringen
             continue
@@ -180,4 +200,43 @@ def fetch_new(client: Client, is_seen, max_pages: int = 10
             results.append((e, parse_form4(client.get(url).content, e.accession, e.index_url)))
         except Exception as exc:      # einzelne kaputte Meldungen dürfen den Lauf nicht stoppen
             log.warning("Form 4 %s nicht lesbar: %s", e.accession, exc)
-    return fresh, results
+            failed.add(e.accession)
+    # Fehlgeschlagene nicht zurückgeben: Sie gelten dann nicht als gesehen, der Tagesabgleich holt sie nach
+    return [e for e in fresh if e.accession not in failed], results
+
+
+# ------------------------------------------------------------------ Tagesverzeichnis (Vollständigkeit)
+
+DAILY_DIR = "https://www.sec.gov/Archives/edgar/daily-index/{y}/QTR{q}/"
+IDX_RE = re.compile(r"^4\s{2,}.*\s(\d{4}-?\d{2}-?\d{2})\s+(edgar/data/(\d+)/(\d{10}-\d{2}-\d{6})\.txt)\s*$")
+
+
+def parse_daily_index(text: str) -> list[FeedEntry]:
+    """Alle Form-4-Meldungen (ohne 4/A) eines Tages aus form.JJJJMMTT.idx."""
+    out: dict[str, FeedEntry] = {}
+    for line in text.splitlines():
+        m = IDX_RE.match(line)
+        if not m:
+            continue
+        d, cik, acc = m.group(1).replace("-", ""), m.group(3), m.group(4)
+        url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{acc}-index.htm"
+        out.setdefault(acc, FeedEntry(acc, "4", url, f"{d[:4]}-{d[4:6]}-{d[6:]}"))
+    return list(out.values())
+
+
+def daily_index(client: Client, day) -> list[FeedEntry] | None:
+    """Meldungen eines Tages; None, wenn es (noch) kein Verzeichnis gibt (Feiertag, Wochenende, heute)."""
+    base = DAILY_DIR.format(y=day.year, q=(day.month - 1) // 3 + 1)
+    name = f"form.{day:%Y%m%d}.idx"
+    names = {i.get("name") for i in client.get(base + "index.json").json().get("directory", {}).get("item", [])}
+    return parse_daily_index(client.get(base + name).text) if name in names else None
+
+
+def fetch_submission(client: Client, e: FeedEntry) -> Form4:
+    """Lädt die vollständige Einreichung (.txt) in einem Abruf und liest das eingebettete Form-4-XML."""
+    acc = e.accession
+    text = client.get(e.index_url.replace("-index.htm", ".txt")).text
+    m = re.search(r"<ownershipDocument.*?</ownershipDocument>", text, re.S)
+    if not m:
+        raise ValueError("kein ownershipDocument enthalten")
+    return parse_form4(m.group(0), acc, e.index_url)

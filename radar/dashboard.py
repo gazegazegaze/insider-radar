@@ -146,7 +146,7 @@ function render(){
   const b = s.score>=D.push_min ? "b-hi" : s.score>=50 ? "b-mid" : "b-lo";
   return `<tr><td class="d">${s.created_at.slice(0,10)}</td><td class="num"><span class="badge ${b}">${s.score}</span></td>
   <td>${kindName[s.kind]||s.kind}</td><td><b>${esc(s.ticker)}</b></td>
-  <td>${esc(lines[1]||"")}<div class="why">${esc(s.reasons.join(" · "))}</div></td>
+  <td>${esc(lines[1]||"")}${s.late?' <span class="why">(nachgeholt, nicht im Planspiel)</span>':""}<div class="why">${esc(s.reasons.join(" · "))}</div></td>
   <td class="num">${usd(s.size_usd)}</td><td class="num ${cls(s.r20)}">${pct(s.r20)}</td>
   <td><a href="${esc(s.url)}" target="_blank" rel="noopener">Meldung</a></td></tr>`; }).join("");
  count.textContent = rows.length + " von " + D.signals.length + " Signalen (letzte 180 Tage)";
@@ -161,7 +161,7 @@ render();
 
 def build(con, cfg) -> Path:
     sigs = con.execute(
-        """SELECT s.id, s.kind, s.ticker, s.name, s.created_at, s.score, s.reasons, s.summary, s.size_usd, s.url,
+        """SELECT s.id, s.kind, s.ticker, s.name, s.created_at, s.score, s.reasons, s.summary, s.size_usd, s.url, s.late,
                   m.excess AS r20
            FROM signals s LEFT JOIN paper_marks m ON m.signal_id = s.id AND m.horizon = 20
            WHERE s.kind IN ('insider', 'congress') AND s.created_at >= datetime('now', '-180 days')

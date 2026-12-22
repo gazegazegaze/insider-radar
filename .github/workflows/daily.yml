@@ -16,7 +16,7 @@ concurrency:
 jobs:
   daily:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}

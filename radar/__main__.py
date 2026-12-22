@@ -1,6 +1,6 @@
 """Befehle:
   python -m radar poll          neue Meldungen holen, bewerten, Push-Alerts senden, Dashboard bauen
-  python -m radar daily         Paper-Trading aktualisieren, E-Mail-Brief senden, Dashboard bauen
+  python -m radar daily         SEC-Abgleich, Paper-Trading aktualisieren, E-Mail-Brief senden, Dashboard bauen
   python -m radar backfill      Insider-Historie der letzten 3 Jahre laden (einmalig, ~15 Min.)
   python -m radar planspiel     Planspiel-Portfolios neu bewerten
   python -m radar site          nur das Dashboard neu bauen
@@ -46,6 +46,11 @@ def main(argv=None) -> int:
         return 0
     if args.command in ("poll", "daily", "planspiel"):
         pipeline.fixup_tickers(con)
+    if args.command in ("poll", "daily"):
+        try:
+            pipeline.rescore(con, cfg, client)
+        except Exception as exc:
+            logging.error("Neubewertung fehlgeschlagen: %s", exc)
     if args.command == "poll":
         companies = Companies(con, client)
         if args.only != "form4":
@@ -64,6 +69,10 @@ def main(argv=None) -> int:
             pipeline.poll_congress(con, cfg, client, leg, companies)
         notify.push_new(con, cfg)
     if args.command == "daily":
+        try:
+            pipeline.reconcile_form4(con, cfg, client)
+        except Exception as exc:
+            logging.error("SEC-Abgleich fehlgeschlagen: %s", exc)
         paper.update(con, client, cfg.benchmark, cfg.horizons_days)
         notify.send_digest(con, cfg)
     if args.command in ("poll", "daily", "planspiel"):

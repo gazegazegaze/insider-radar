@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from . import scoring
-from .db import is_seen, kv_get, mark_seen
+from .db import is_seen, kv_get, kv_set, mark_seen
 from .reference import SECTORS, Companies, Legislators, sector_for_sic
 from .sources import house, sec_form4, senate
 
@@ -17,37 +17,41 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _save_signal(con, *, sid, kind, ticker, name, score, reasons, summary, size_usd, price, url) -> bool:
+def _save_signal(con, *, sid, kind, ticker, name, score, reasons, summary, size_usd, price, url,
+                 late: bool = False) -> bool:
     cur = con.execute(
         """INSERT OR IGNORE INTO signals(id, kind, ticker, name, created_at, score, reasons, summary,
-                                         size_usd, insider_price, url)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                                         size_usd, insider_price, url, late, pushed)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (sid, kind, ticker, name, _now(), score, json.dumps(reasons, ensure_ascii=False), summary,
-         size_usd, price, url))
-    if cur.rowcount and ticker:
+         size_usd, price, url, int(late), int(late)))     # Nachzügler lösen keinen Push aus
+    if cur.rowcount and ticker and not late:
         con.execute("INSERT OR IGNORE INTO paper(signal_id, ticker) VALUES (?, ?)", (sid, ticker))
     return bool(cur.rowcount)
 
 
 # ======================================================================= Form 4
 
-def ingest_form4(con, f: sec_form4.Form4) -> None:
+def ingest_form4(con, f: sec_form4.Form4, filed: str | None = None) -> None:
     owner = f.owner
     for t in f.transactions:
         if t["code"] in ("P", "S") and t["date"]:
-            con.execute("INSERT OR IGNORE INTO insider_activity(owner_cik, ym) VALUES (?, ?)",
-                        (owner.get("cik", ""), t["date"][:7]))
+            for o in f.owners:
+                con.execute("INSERT OR IGNORE INTO insider_activity(owner_cik, ym) VALUES (?, ?)",
+                            (o["cik"], t["date"][:7]))
     for t in f.purchases():
         con.execute(
-            """INSERT OR IGNORE INTO insider_tx VALUES
-               (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT OR IGNORE INTO insider_tx(accession, line, issuer_cik, issuer_name, ticker, owner_cik,
+                   owner_name, owner_title, is_director, is_officer, is_ten_pct, tx_date, filed_date, code,
+                   acq_disp, shares, price, value, shares_after, direct, plan_10b5_1, url, security, owner_ciks)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (f.accession, t["line"], f.issuer_cik, f.issuer_name, f.ticker,
              owner.get("cik"), owner.get("name"), owner.get("title"),
              int(owner.get("is_director", False)), int(owner.get("is_officer", False)),
              int(owner.get("is_ten_pct", False)),
-             t["date"], date.today().isoformat(), t["code"], t["acq_disp"],
+             t["date"], filed or date.today().isoformat(), t["code"], t["acq_disp"],
              t["shares"], t["price"], t["value"], t["shares_after"], t["direct"],
-             int(f.plan_10b5_1), f.url))
+             int(f.plan_10b5_1), f.url, t["security"], ",".join(o["cik"] for o in f.owners)))
 
 
 def position_increase(buys: list[dict]) -> float | None:
@@ -72,7 +76,7 @@ def ticker_for_cik(con, cik: str) -> str:
 def fixup_tickers(con) -> int:
     """Bereinigt Ticker bereits gespeicherter Signale (z. B. 'NASDAQ:SVC', 'N/A')."""
     fixed = 0
-    for r in con.execute("SELECT id, kind, ticker FROM signals WHERE kind='insider'").fetchall():
+    for r in con.execute("SELECT id, kind, ticker, late FROM signals WHERE kind='insider'").fetchall():
         new = sec_form4.normalize_ticker(r["ticker"] or "")
         if not new and r["id"].startswith("form4:"):
             row = con.execute("SELECT issuer_cik FROM insider_tx WHERE accession=? LIMIT 1",
@@ -81,7 +85,9 @@ def fixup_tickers(con) -> int:
         if new != (r["ticker"] or ""):
             con.execute("UPDATE signals SET ticker=? WHERE id=?", (new, r["id"]))
             con.execute("UPDATE insider_tx SET ticker=? WHERE accession=?", (new, r["id"][6:]))
-            if new:
+            if r["late"]:
+                pass
+            elif new:
                 con.execute("INSERT OR IGNORE INTO paper(signal_id, ticker) VALUES (?, ?)", (r["id"], new))
                 con.execute("UPDATE paper SET ticker=?, status='pending' WHERE signal_id=? AND status!='open'",
                             (new, r["id"]))
@@ -93,10 +99,11 @@ def fixup_tickers(con) -> int:
     return fixed
 
 
-def evaluate_form4(con, cfg, f: sec_form4.Form4) -> dict | None:
+def assess_form4(con, cfg, f: sec_form4.Form4, filed: str, as_of: str | None = None) -> dict | None:
+    """Bewertet eine Meldung. as_of: nur Wissen bis zu diesem Zeitpunkt verwenden (für Neubewertungen)."""
     if not f.ticker:
         f.ticker = ticker_for_cik(con, f.issuer_cik)
-    buys = [b for b in f.purchases() if b["value"]]
+    buys = [b for b in f.purchases() if b["value"] and b["date"]]
     if not buys:
         return None
     value = sum(b["value"] for b in buys)
@@ -112,9 +119,9 @@ def evaluate_form4(con, cfg, f: sec_form4.Form4) -> dict | None:
         value=value, routine=routine,
         is_officer=owner.get("is_officer", False), is_director=owner.get("is_director", False),
         title=owner.get("title", ""), position_increase=position_increase(buys),
-        cluster_buyers=scoring.cluster_buyers(con, f.issuer_cik, tx_date, cfg.cluster_window_days),
-        congress_overlap=scoring.congress_buys(con, f.ticker, tx_date), plan_10b5_1=f.plan_10b5_1,
-        filing_delay_days=(date.today() - date.fromisoformat(tx_date)).days if tx_date else None)
+        cluster_buyers=scoring.cluster_buyers(con, f.issuer_cik, tx_date, cfg.cluster_window_days, as_of),
+        congress_overlap=scoring.congress_buys(con, f.ticker, tx_date, as_of=as_of), plan_10b5_1=f.plan_10b5_1,
+        filing_delay_days=(date.fromisoformat(filed) - date.fromisoformat(tx_date)).days)
     role = owner.get("title") or ("Direktor" if owner.get("is_director") else
                                   "10-%-Eigner" if owner.get("is_ten_pct") else "Insider")
     summary = "\n".join([
@@ -124,25 +131,115 @@ def evaluate_form4(con, cfg, f: sec_form4.Form4) -> dict | None:
         "Gründe: " + scoring.top_reasons(sc.reasons),
         f"Meldung: {f.url}",
     ])
+    return {"score": sc.score, "reasons": sc.reasons, "summary": summary, "size_usd": value, "price": avg_price}
+
+
+def evaluate_form4(con, cfg, f: sec_form4.Form4, filed: str | None = None, late: bool = False) -> dict | None:
+    a = assess_form4(con, cfg, f, filed or date.today().isoformat())
+    if a is None:
+        return None
     _save_signal(con, sid=f"form4:{f.accession}", kind="insider", ticker=f.ticker, name=f.issuer_name,
-                 score=sc.score, reasons=sc.reasons, summary=summary, size_usd=value, price=avg_price,
-                 url=f.url)
-    return {"id": f"form4:{f.accession}", "score": sc.score}
+                 url=f.url, late=late, **a)
+    return {"id": f"form4:{f.accession}", "score": a["score"]}
 
 
 def poll_form4(con, cfg, client) -> int:
     fresh, filings = sec_form4.fetch_new(client, lambda acc: is_seen(con, "form4", acc), cfg.form4_max_pages)
     n = 0
-    for _, f in filings:
-        ingest_form4(con, f)
-    for _, f in filings:                      # erst alles speichern, dann bewerten (Cluster im selben Lauf)
-        if evaluate_form4(con, cfg, f):
+    for e, f in filings:
+        ingest_form4(con, f, e.filed)
+    for e, f in filings:                      # erst alles speichern, dann bewerten (Cluster im selben Lauf)
+        if evaluate_form4(con, cfg, f, e.filed):
             n += 1
     for e in fresh:
         mark_seen(con, "form4", e.accession)
     con.commit()
     log.info("Form 4: %d neue Meldungen, %d Signale", len(fresh), n)
     return n
+
+
+FIRST_DAY = date(2026, 12, 14)      # erster voller Betriebstag; davor wird nichts nachgeholt
+
+
+def reconcile_form4(con, cfg, client, days: int = 10, limit: int = 2500, today: date | None = None) -> int:
+    """Gleicht mit dem SEC-Tagesverzeichnis ab und holt verpasste Form-4-Meldungen nach.
+
+    Daraus entstehende Signale sind als late=1 markiert: kein Push, kein Paper-Trading, kein Planspiel."""
+    today = today or date.today()
+    found = signals = 0
+    day = max(FIRST_DAY, today - timedelta(days=days))
+    while day <= today and found < limit:
+        entries = None
+        if day.weekday() < 5:
+            try:
+                entries = sec_form4.daily_index(client, day)
+            except Exception as exc:
+                log.warning("Abgleich %s: Verzeichnis nicht lesbar: %s", day, exc)
+        if entries is not None:
+            missing = [e for e in entries if not is_seen(con, "form4", e.accession)][:limit - found]
+            got, errors = [], 0
+            for e in missing:
+                try:
+                    got.append((e, sec_form4.fetch_submission(client, e)))
+                except Exception as exc:
+                    errors += 1
+                    log.warning("Abgleich: Form 4 %s nicht lesbar: %s", e.accession, exc)
+            for e, f in got:
+                ingest_form4(con, f, e.filed)
+            new = sum(1 for e, f in got if evaluate_form4(con, cfg, f, e.filed, late=True))
+            for e, _ in got:
+                mark_seen(con, "form4", e.accession)
+            con.commit()
+            found += len(missing)
+            signals += new
+            log.info("Abgleich %s: %d Form 4 laut SEC, %d fehlten (%.0f %%), %d nachgeholt, %d Fehler, %d Signale",
+                     day, len(entries), len(missing), 100 * len(missing) / max(1, len(entries)), len(got), errors, new)
+        day += timedelta(days=1)
+    return signals
+
+
+SCORE_VERSION = "2"      # 2: Doppelmeldungen, fehlende Historie, nur Stammaktien, Verspätungsabzug
+
+
+def rescore(con, cfg, client) -> int:
+    """Bewertet alte Insider-Signale einmalig nach den aktuellen Regeln neu – mit dem damaligen Wissensstand."""
+    if kv_get(con, "score_version", "1") == SCORE_VERSION:
+        return 0
+    rows = con.execute("SELECT * FROM signals WHERE kind='insider' AND late=0 ORDER BY created_at").fetchall()
+    forms, errors = {}, 0
+    for r in rows:
+        acc = r["id"][6:]
+        try:
+            f = sec_form4.fetch_submission(client, sec_form4.FeedEntry(acc, "4", r["url"], ""))
+        except Exception as exc:
+            errors += 1
+            log.warning("Neubewertung: %s nicht lesbar: %s", acc, exc)
+            continue
+        forms[r["id"]] = f
+        owners = ",".join(o["cik"] for o in f.owners)
+        for t in f.transactions:
+            con.execute("UPDATE insider_tx SET security=?, owner_ciks=? WHERE accession=? AND line=?",
+                        (t["security"], owners, acc, t["line"]))
+    changed = 0
+    for r in rows:
+        f = forms.get(r["id"])
+        if f is None:
+            continue
+        f.ticker = r["ticker"] or f.ticker
+        a = assess_form4(con, cfg, f, r["created_at"][:10], as_of=r["created_at"]) or {
+            "score": 0, "reasons": ["keine Stammaktien oder unter der Mindestsumme"], "summary": r["summary"],
+            "size_usd": r["size_usd"], "price": r["insider_price"]}
+        if a["score"] != r["score"]:
+            changed += 1
+            log.info("Neubewertung %s %-6s %d -> %d", r["created_at"][:10], r["ticker"], r["score"], a["score"])
+        con.execute("UPDATE signals SET score=?, reasons=?, summary=?, size_usd=?, insider_price=? WHERE id=?",
+                    (a["score"], json.dumps(a["reasons"], ensure_ascii=False), a["summary"], a["size_usd"],
+                     a["price"], r["id"]))
+    if not errors:
+        kv_set(con, "score_version", SCORE_VERSION)
+    con.commit()
+    log.info("Neubewertung: %d von %d Signalen geändert, %d Fehler", changed, len(rows), errors)
+    return changed
 
 
 # ======================================================================= Kongress

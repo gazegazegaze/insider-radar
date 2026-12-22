@@ -91,7 +91,7 @@ Radar nichts; die Signale stehen dann nur im Dashboard.
 |---|---|---|
 | **Insider (Form 4)** | | |
 | Kaufsumme 100 Tsd. / 250 Tsd. / 500 Tsd. / 1 Mio. / 5 Mio. $ | 8 / 15 / 20 / 25 / 30 | Heuristik |
-| Opportunistisch / unbekannt / Routinekäufer | +20 / +8 / −20 | Cohen, Malloy & Pomorski (Journal of Finance 2012) |
+| Opportunistisch / keine Handelshistorie / Routinekäufer | +20 / +8 / −20 | Cohen, Malloy & Pomorski (Journal of Finance 2012) |
 | Officer oder Direktor | +5 | Heuristik |
 | Position um ≥ 20 % / ≥ 50 % aufgestockt | +10 / +15 | Heuristik |
 | Cluster: 2 / 3+ Insider derselben Firma binnen 14 Tagen | +15 / +25 | Heuristik |
@@ -114,6 +114,12 @@ einigen Monaten, welche Score-Bänder tatsächlich besser als SPY abschneiden. A
 `radar/scoring.py`, Schwellen in `config.yaml`.
 
 ---
+
+## Vollständigkeit
+
+Der Tageslauf vergleicht die gesehenen Form-4-Meldungen mit dem SEC-Tagesverzeichnis der letzten 10 Tage und
+holt Fehlendes nach. Solche Signale sind im Dashboard als „nachgeholt“ markiert und lösen weder Push noch
+Paper-Trading noch Planspiel aus. Gezählt werden nur Käufe von Stammaktien.
 
 ## Grenzen – bitte lesen
 

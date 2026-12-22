@@ -63,7 +63,7 @@ def compute(con, max_trade_age_days: int | None = 7) -> dict:
     sigs = con.execute(
         f"""SELECT s.id, s.kind, s.ticker, s.name, s.score, s.created_at, {TRADE_DATE_SQL} AS trade_date
             FROM signals s
-            WHERE s.kind IN ('insider', 'congress') AND s.ticker != '' AND s.score >= ?
+            WHERE s.kind IN ('insider', 'congress') AND s.ticker != '' AND s.score >= ? AND s.late = 0
             ORDER BY s.created_at""", (min(THRESHOLDS),)).fetchall()
 
     positions = []          # je Signal mit Einstieg

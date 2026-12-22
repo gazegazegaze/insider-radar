@@ -83,12 +83,21 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 """
 
 
+def _migrate(con: sqlite3.Connection) -> None:
+    """Ergänzt Spalten in bestehenden Datenbanken."""
+    for table, col, decl in (("insider_tx", "security", "TEXT"), ("insider_tx", "owner_ciks", "TEXT"),
+                             ("signals", "late", "INTEGER NOT NULL DEFAULT 0")):
+        if col not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     con.executescript(SCHEMA)
+    _migrate(con)
     return con
 
 

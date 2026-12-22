@@ -176,7 +176,7 @@ def test_routine_classification(con):
     assert scoring.classify_routine(con, "1", "2026-12-07", False) == "routine"
     assert scoring.classify_routine(con, "2", "2026-12-07", False) == "opportunistic"
     assert scoring.classify_routine(con, "3", "2026-12-07", False) == "unknown"
-    assert scoring.classify_routine(con, "3", "2026-12-07", True) == "opportunistic"
+    assert scoring.classify_routine(con, "3", "2026-12-07", True) == "unknown"     # keine Historie = kein Urteil
 
 
 def test_score_bounds():
@@ -291,7 +291,7 @@ def test_paper_trading(con, monkeypatch):
 def test_feed_paging_continues_on_full_pages():
     def page(start):
         items = "".join(
-            f"<entry><title>4 - X (1) (Issuer)</title><link href='https://www.sec.gov/Archives/edgar/data/1/"
+            f"<entry><title>4/A - X (1) (Issuer)</title><link href='https://www.sec.gov/Archives/edgar/data/1/"
             f"{start+i:018d}/a-index.htm'/><id>urn:tag:sec.gov,2008:accession-number="
             f"{start + i // 2:010d}-26-{start + i // 2:06d}</id></entry>" for i in range(100))
         return f"<feed xmlns='http://www.w3.org/2005/Atom'>{items}</feed>"
@@ -352,3 +352,95 @@ def test_planspiel(con, monkeypatch):
     assert {b["threshold"]: b["n"] for b in r["books"]}[80] == 1                 # nur AAA, nicht der Nachzügler
     r = planspiel.compute(con, max_trade_age_days=None)
     assert {b["threshold"]: b["n"] for b in r["books"]}[80] == 2                 # ohne Filter mit Nachzügler
+
+
+def test_feed_paging_survives_pair_split_across_pages():
+    """Issuer- und Owner-Eintrag derselben Meldung liegen auf zwei Seiten -> trotzdem weiterblättern."""
+    seq = [999999] + [i for i in range(300) for _ in (0, 1)]
+
+    class C:
+        def get(self, url, **kw):
+            start = int(url.split("start=")[1].split("&")[0])
+            items = "".join(f"<entry><title>4/A - X</title><link href='https://www.sec.gov/a/b/c-index.htm'/>"
+                            f"<id>accession-number={i:010d}-26-{i:06d}</id></entry>" for i in seq[start:start + 100])
+            return FakeResp(f"<feed xmlns='http://www.w3.org/2005/Atom'>{items}</feed>")
+    fresh, _ = sec_form4.fetch_new(C(), lambda a: False, max_pages=10)
+    assert len(fresh) == 301
+
+
+def test_is_common():
+    c = sec_form4.is_common
+    assert c("Common Stock") and c("Class A Ordinary Shares") and c("Common Shares of Beneficial Interest") and c("")
+    assert c("Common Stock (including preferred stock purchase rights)") and c("American Depositary Shares")
+    assert not c("Variable Rate MuniFund Term Preferred Shares") and not c("Series A Preferred, convertible into Common")
+    assert not c("Warrants to purchase Common Stock") and not c("6.5% Senior Notes due 2030")
+
+
+def _tx(con, acc, cik, shares, after, security="Common Stock", seen="2026-12-16 22:35:10", owners=None):
+    con.execute("INSERT INTO insider_tx(accession, line, issuer_cik, ticker, owner_cik, owner_ciks, tx_date, code, "
+                "shares, price, shares_after, security) VALUES (?,0,'9','T',?,?,'2026-12-15','P',?,10,?,?)",
+                (acc, cik, owners or cik, shares, after, security))
+    con.execute("INSERT INTO seen VALUES ('form4', ?, ?)", (acc, seen))
+
+
+def test_cluster_counts_independent_buyers(con):
+    n = lambda **k: scoring.cluster_buyers(con, "9", "2026-12-15", **k)
+    _tx(con, "A", "1", 500, 9000)
+    _tx(con, "B", "2", 500, 9000)                              # Fonds + Manager melden denselben Kauf
+    assert n() == 1
+    _tx(con, "C", "3", 500, 700)                               # gleiche Stückzahl, anderer Bestand = echter Zweiter
+    assert n() == 2
+    _tx(con, "D", "4", 80, 80, security="Series B Preferred Stock")
+    assert n() == 2
+    _tx(con, "E", "5", 60, 60, seen="2026-12-18 10:00:00")     # erst später bekannt
+    assert n() == 3 and n(as_of="2026-12-16T22:34:55Z") == 2
+    _tx(con, "F", "6", 70, 70, owners="6,3")                   # gemeinsame Meldung mit Insider 3
+    assert n() == 3
+
+
+IDX = """Form Type   Company Name                  CIK         Date Filed  File Name
+---------------------------------------------------------------------------------
+4           EXAMPLE SEMICONDUCTOR CORP     1045810     20261216    edgar/data/1045810/0001234567-26-000001.txt
+4           DOE JANE                       1234567     20261216    edgar/data/1234567/0001234567-26-000001.txt
+4           ROE RICHARD                    7654321     2026-12-16  edgar/data/7654321/0007654321-26-000002.txt
+4/A         SOMETHING ELSE INC             999999      20261216    edgar/data/999999/0000999999-26-000004.txt
+424B2       BANK 4 INC                     777         20261216    edgar/data/777/0000000777-26-000004.txt
+"""
+
+
+def _recon_client():
+    wrap = lambda n: "<SEC-DOCUMENT>\n<XML>\n" + (FX / n).read_text() + "\n</XML>"
+    base = "https://www.sec.gov/Archives/edgar/"
+    return FakeClient({base + "daily-index/2026/QTR4/index.json":
+                       json.dumps({"directory": {"item": [{"name": "form.20261216.idx"}]}}),
+                       base + "daily-index/2026/QTR4/form.20261216.idx": IDX,
+                       base + "data/1045810/000123456726000001/": wrap("form4_buy.xml"),
+                       base + "data/7654321/000765432126000002/": wrap("form4_buy2.xml")})
+
+
+def test_reconcile_marks_late(con, cfg):
+    assert [(e.accession, e.filed) for e in sec_form4.parse_daily_index(IDX)] == [
+        ("0001234567-26-000001", "2026-12-16"), ("0007654321-26-000002", "2026-12-16")]
+    db.mark_seen(con, "form4", "0007654321-26-000002")
+    assert pipeline.reconcile_form4(con, cfg, _recon_client(), today=date(2026, 12, 17)) == 1
+    s = con.execute("SELECT * FROM signals").fetchall()
+    assert len(s) == 1 and s[0]["late"] == 1 and s[0]["pushed"] == 1
+    assert con.execute("SELECT COUNT(*) FROM paper").fetchone()[0] == 0
+    assert pipeline.reconcile_form4(con, cfg, _recon_client(), today=date(2026, 12, 17)) == 0
+
+
+def test_rescore_uses_knowledge_of_the_time(con, cfg):
+    f = sec_form4.parse_form4((FX / "form4_buy.xml").read_text(), "0001234567-26-000001")
+    pipeline.ingest_form4(con, f, "2026-12-09")
+    con.execute("UPDATE insider_tx SET security=NULL, owner_ciks=NULL")     # Zustand der alten Datenbank
+    con.execute("INSERT INTO seen VALUES ('form4', '0001234567-26-000001', '2026-12-09 20:00:05')")
+    url = "https://www.sec.gov/Archives/edgar/data/1045810/000123456726000001/0001234567-26-000001-index.htm"
+    con.execute("INSERT INTO signals(id, kind, ticker, name, created_at, score, reasons, summary, url, pushed) VALUES "
+                "('form4:0001234567-26-000001', 'insider', 'EXSC', 'x', '2026-12-09T20:00:00Z', 99, '[]', 'x', ?, 1)", (url,))
+    _tx(con, "Z", "77", 5, 5, seen="2026-12-12 00:00:00")
+    con.execute("UPDATE insider_tx SET issuer_cik='1045810', tx_date='2026-12-08' WHERE accession='Z'")
+    assert pipeline.rescore(con, cfg, _recon_client()) == 1
+    r = con.execute("SELECT * FROM signals").fetchone()
+    assert "Cluster" not in r["reasons"] and "keine Handelshistorie" in r["reasons"] and r["pushed"] == 1
+    assert r["score"] == 20 + 8 + 5 + 15                       # 964.500 $, keine Historie, CFO, +80 %
+    assert pipeline.rescore(con, cfg, None) == 0               # nur einmal
